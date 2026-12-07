@@ -6,10 +6,14 @@ pub mod exact;
 pub mod median;
 pub mod record;
 pub mod seldon;
+pub mod wire;
+
+#[allow(dead_code, clippy::all, clippy::pedantic)]
+pub mod consensus_capnp;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ballot {
     pub agent: String,
     pub choice: String,
