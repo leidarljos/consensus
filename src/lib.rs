@@ -208,8 +208,12 @@ pub fn one_ballot_each(ballots: Vec<Ballot>) -> Result<Vec<Ballot>, String> {
 fn opening(agents: &[String], options: &[String], ballots: &[Ballot]) -> Vec<Vec<f64>> {
     let mut x0 = vec![vec![0.0; options.len()]; agents.len()];
     for b in ballots {
-        let i = agents.iter().position(|a| *a == b.agent).unwrap();
-        let k = options.iter().position(|o| *o == b.choice).unwrap();
+        let i = agents
+            .binary_search(&b.agent)
+            .unwrap_or_else(|_| agents.iter().position(|a| *a == b.agent).unwrap());
+        let k = options
+            .binary_search(&b.choice)
+            .unwrap_or_else(|_| options.iter().position(|o| *o == b.choice).unwrap());
         x0[i][k] = 1.0;
     }
     for row in &mut x0 {
@@ -243,9 +247,16 @@ fn spread(x: &[Vec<f64>], w: &[Vec<f64>]) -> (f64, f64) {
         return (0.0, 0.0);
     }
     let m = x[0].len();
-    let mean: Vec<f64> = (0..m)
-        .map(|k| x.iter().map(|r| r[k]).sum::<f64>() / n as f64)
-        .collect();
+    let mut mean = vec![0.0; m];
+    for r in x {
+        for (mk, &v) in mean.iter_mut().zip(r) {
+            *mk += v;
+        }
+    }
+    let inv_n = n as f64;
+    for mk in &mut mean {
+        *mk /= inv_n;
+    }
     let polarization = x
         .iter()
         .map(|r| {
@@ -257,9 +268,10 @@ fn spread(x: &[Vec<f64>], w: &[Vec<f64>]) -> (f64, f64) {
         .sum();
     let mut disagreement = 0.0;
     for (i, row) in w.iter().enumerate() {
-        for (j, wij) in row.iter().enumerate() {
-            if i != j && *wij > 0.0 {
-                let d: f64 = x[i].iter().zip(&x[j]).map(|(a, b)| (a - b) * (a - b)).sum();
+        let xi = &x[i];
+        for (j, &wij) in row.iter().enumerate() {
+            if i != j && wij > 0.0 {
+                let d: f64 = xi.iter().zip(&x[j]).map(|(a, b)| (a - b) * (a - b)).sum();
                 disagreement += wij * d;
             }
         }
@@ -314,40 +326,41 @@ pub fn settle_bounded(
         .map(|a| epsilons.get(a).copied().unwrap_or(epsilon).max(0.0))
         .collect();
     let mut x = opening(&agents, &options, ballots);
+    let mut nxt = vec![vec![0.0; m]; n];
     let mut rounds = 0;
     let mut settled = false;
     let mut last_w = vec![vec![0.0; n]; n];
+    let mut w = vec![vec![0.0; n]; n];
+    let mut near: Vec<usize> = Vec::with_capacity(n);
     let mut last_step = f64::INFINITY;
     for r in 1..=max_iter {
-        let mut nxt = vec![vec![0.0; m]; n];
-        let mut w = vec![vec![0.0; n]; n];
+        let mut err = 0.0_f64;
         for i in 0..n {
-            let near: Vec<usize> = (0..n)
-                .filter(|&j| {
-                    j == i
-                        || x[i]
-                            .iter()
-                            .zip(&x[j])
-                            .map(|(a, b): (&f64, &f64)| (a - b).abs())
-                            .sum::<f64>()
-                            <= bound[i]
-                })
-                .collect();
-            let share = 1.0 / near.len() as f64;
-            for &j in &near {
-                w[i][j] = share;
-                for k in 0..m {
-                    nxt[i][k] += share * x[j][k];
+            near.clear();
+            let xi = &x[i];
+            let bi = bound[i];
+            for (j, xj) in x.iter().enumerate() {
+                if j == i || xi.iter().zip(xj).map(|(a, b)| (a - b).abs()).sum::<f64>() <= bi {
+                    near.push(j);
                 }
             }
+            let w_row = &mut w[i];
+            w_row.fill(0.0);
+            let nxt_row = &mut nxt[i];
+            nxt_row.fill(0.0);
+            let share = 1.0 / near.len() as f64;
+            for &j in &near {
+                w_row[j] = share;
+                for (dst, &src) in nxt_row.iter_mut().zip(&x[j]) {
+                    *dst += share * src;
+                }
+            }
+            for (&a, &b) in nxt_row.iter().zip(xi) {
+                err = err.max((a - b).abs());
+            }
         }
-        let err = nxt
-            .iter()
-            .zip(&x)
-            .flat_map(|(a, b)| a.iter().zip(b).map(|(p, q)| (p - q).abs()))
-            .fold(0.0_f64, f64::max);
-        x = nxt;
-        last_w = w;
+        std::mem::swap(&mut x, &mut nxt);
+        std::mem::swap(&mut last_w, &mut w);
         last_step = err;
         rounds = r;
         if err < tol {
@@ -496,107 +509,135 @@ pub fn dawid_skene_with_rounds(
     items: &[Vec<(String, String)>],
     rounds: usize,
 ) -> (std::collections::BTreeMap<String, f64>, usize) {
-    use std::collections::BTreeMap;
-    let initial: Vec<BTreeMap<&str, f64>> =
-        items.iter().map(|item| majority_posterior(item)).collect();
-    let mut accuracy = em_m_step(items, &initial);
+    use std::collections::{BTreeMap, HashMap};
+    let mut voter_names: Vec<&str> = Vec::new();
+    let mut voter_id: HashMap<&str, usize> = HashMap::new();
+    let mut seen_counts: Vec<f64> = Vec::new();
+
+    struct IndexedItem {
+        /// `(voter_index, local_option_index)` for each ballot on this item.
+        votes: Vec<(usize, usize)>,
+        /// Number of distinct observed options on this item.
+        n_options: usize,
+    }
+
+    let mut indexed_items: Vec<IndexedItem> = Vec::with_capacity(items.len());
+    let mut posteriors: Vec<Vec<f64>> = Vec::with_capacity(items.len());
+    let mut opt_map: HashMap<&str, usize> = HashMap::new();
+    let mut counts: Vec<usize> = Vec::new();
+
+    for item in items {
+        opt_map.clear();
+        counts.clear();
+        let mut votes = Vec::with_capacity(item.len());
+        for (voter, choice) in item {
+            let v_idx = match voter_id.get(voter.as_str()) {
+                Some(&idx) => idx,
+                None => {
+                    let idx = voter_names.len();
+                    voter_names.push(voter.as_str());
+                    voter_id.insert(voter.as_str(), idx);
+                    seen_counts.push(0.0);
+                    idx
+                }
+            };
+            seen_counts[v_idx] += 1.0;
+            let o_idx = match opt_map.get(choice.as_str()) {
+                Some(&idx) => idx,
+                None => {
+                    let idx = counts.len();
+                    opt_map.insert(choice.as_str(), idx);
+                    counts.push(0);
+                    idx
+                }
+            };
+            counts[o_idx] += 1;
+            votes.push((v_idx, o_idx));
+        }
+        let n_options = counts.len();
+        let mut post = vec![0.0; n_options];
+        if n_options > 0 {
+            let best = counts.iter().copied().max().unwrap();
+            let tied = counts.iter().filter(|&&c| c == best).count();
+            let share = 1.0 / tied as f64;
+            for (p, &c) in post.iter_mut().zip(&counts) {
+                if c == best {
+                    *p = share;
+                }
+            }
+        }
+        indexed_items.push(IndexedItem { votes, n_options });
+        posteriors.push(post);
+    }
+
+    let n_voters = voter_names.len();
+    let mut hits = vec![0.0; n_voters];
+    let mut accuracy = vec![UNSEEN_ACCURACY; n_voters];
+    let mut next_acc = vec![UNSEEN_ACCURACY; n_voters];
+
+    // Initial M step from majority posteriors.
+    for (item, post) in indexed_items.iter().zip(&posteriors) {
+        for &(v_idx, o_idx) in &item.votes {
+            hits[v_idx] += post[o_idx];
+        }
+    }
+    for v in 0..n_voters {
+        accuracy[v] = (hits[v] + 1.0) / (seen_counts[v] + 2.0);
+    }
+
     let cap = rounds.max(1);
     let mut ran = 0;
     for round in 1..=cap {
-        let next = em_m_step(items, &em_e_step(items, &accuracy));
-        let step = next
-            .iter()
-            .map(|(voter, value)| {
-                (value - accuracy.get(voter).copied().unwrap_or(UNSEEN_ACCURACY)).abs()
-            })
-            .fold(0.0_f64, f64::max);
-        accuracy = next;
+        // E step: compute posteriors in-place per item.
+        hits.fill(0.0);
+        for (item, post) in indexed_items.iter().zip(&mut posteriors) {
+            if item.n_options == 0 {
+                continue;
+            }
+            let classes = item.n_options.max(2) as f64;
+            let mut top = f64::NEG_INFINITY;
+            for (opt, slot) in post.iter_mut().enumerate() {
+                let mut log = 0.0;
+                for &(v_idx, o_idx) in &item.votes {
+                    log += class_log(accuracy[v_idx], o_idx == opt, classes);
+                }
+                *slot = log;
+                if log > top {
+                    top = log;
+                }
+            }
+            let mut partition = 0.0;
+            for slot in post.iter_mut() {
+                let w = (*slot - top).exp();
+                *slot = w;
+                partition += w;
+            }
+            for slot in post.iter_mut() {
+                *slot /= partition;
+            }
+            // Fuse M step accumulation into the same item pass.
+            for &(v_idx, o_idx) in &item.votes {
+                hits[v_idx] += post[o_idx];
+            }
+        }
+        let mut step = 0.0_f64;
+        for v in 0..n_voters {
+            let val = (hits[v] + 1.0) / (seen_counts[v] + 2.0);
+            next_acc[v] = val;
+            step = step.max((val - accuracy[v]).abs());
+        }
+        std::mem::swap(&mut accuracy, &mut next_acc);
         ran = round;
         if step < EM_STEP_TOL {
             break;
         }
     }
-    let accuracy = accuracy
-        .into_iter()
-        .map(|(voter, acc)| (voter.to_string(), acc))
-        .collect();
-    (accuracy, ran)
-}
 
-/// Initial posterior: 1 on the unique majority choice, shared evenly on a tie.
-fn majority_posterior(item: &[(String, String)]) -> std::collections::BTreeMap<&str, f64> {
-    use std::collections::BTreeMap;
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for (_, choice) in item {
-        *counts.entry(choice.as_str()).or_insert(0) += 1;
+    let mut out = BTreeMap::new();
+    for (name, acc) in voter_names.into_iter().zip(accuracy) {
+        out.insert(name.to_string(), acc);
     }
-    if counts.is_empty() {
-        return BTreeMap::new();
-    }
-    let best = counts.values().copied().max().unwrap();
-    let tied = counts.values().filter(|n| **n == best).count();
-    let share = 1.0 / tied as f64;
-    counts
-        .into_iter()
-        .filter(|(_, n)| *n == best)
-        .map(|(choice, _)| (choice, share))
-        .collect()
-}
-
-/// E step: the posterior over each item's observed choices.
-fn em_e_step<'a>(
-    items: &'a [Vec<(String, String)>],
-    accuracy: &std::collections::BTreeMap<&'a str, f64>,
-) -> Vec<std::collections::BTreeMap<&'a str, f64>> {
-    use std::collections::{BTreeMap, BTreeSet};
-    items
-        .iter()
-        .map(|item| {
-            let options: BTreeSet<&str> = item.iter().map(|(_, choice)| choice.as_str()).collect();
-            let classes = options.len().max(2) as f64;
-            let mut post: BTreeMap<&str, f64> = options
-                .iter()
-                .map(|option| {
-                    let log = item
-                        .iter()
-                        .map(|(voter, choice)| {
-                            let p = accuracy
-                                .get(voter.as_str())
-                                .copied()
-                                .unwrap_or(UNSEEN_ACCURACY);
-                            class_log(p, choice == *option, classes)
-                        })
-                        .sum();
-                    (*option, log)
-                })
-                .collect();
-            let top = post.values().copied().fold(f64::NEG_INFINITY, f64::max);
-            let partition: f64 = post.values().map(|log| (log - top).exp()).sum();
-            for log in post.values_mut() {
-                *log = (*log - top).exp() / partition;
-            }
-            post
-        })
-        .collect()
-}
-
-/// M step: Laplace-smoothed expected hit rate, `(hits + 1) / (seen + 2)`.
-fn em_m_step<'a>(
-    items: &'a [Vec<(String, String)>],
-    posteriors: &[std::collections::BTreeMap<&'a str, f64>],
-) -> std::collections::BTreeMap<&'a str, f64> {
-    use std::collections::BTreeMap;
-    let mut hits: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
-    for (item, post) in items.iter().zip(posteriors) {
-        for (voter, choice) in item {
-            let entry = hits.entry(voter.as_str()).or_insert((0.0, 0.0));
-            entry.0 += post.get(choice.as_str()).copied().unwrap_or(0.0);
-            entry.1 += 1.0;
-        }
-    }
-    hits.into_iter()
-        .map(|(voter, (right, seen))| (voter, (right + 1.0) / (seen + 2.0)))
-        .collect()
+    (out, ran)
 }
 
 /// One voter's forecast of how the others will vote: a share per option.
@@ -850,8 +891,17 @@ pub fn eigentrust(
     // trusts everyone equally, as the settle's default does.
     let seat = seats(agents);
     let mut c = vec![vec![0.0; n]; n];
+    let mut last_from: Option<(&str, Option<usize>)> = None;
     for (from, to, w) in trust {
-        let (Some(&i), Some(&j)) = (seat.get(from.as_str()), seat.get(to.as_str())) else {
+        let i = match last_from {
+            Some((k, v)) if k == from.as_str() => v,
+            _ => {
+                let v = seat.get(from.as_str()).copied();
+                last_from = Some((from.as_str(), v));
+                v
+            }
+        };
+        let (Some(i), Some(&j)) = (i, seat.get(to.as_str())) else {
             continue;
         };
         if i != j && *w > 0.0 {
@@ -865,31 +915,29 @@ pub fn eigentrust(
                 *x /= s;
             }
         } else {
-            for x in row.iter_mut() {
-                *x = 1.0 / n as f64;
-            }
+            row.fill(1.0 / n as f64);
         }
     }
     let uniform = 1.0 / n as f64;
     let mut t = vec![uniform; n];
+    let mut next = vec![0.0; n];
     let mut rounds = 0;
     let mut converged = false;
+    let one_minus_alpha = 1.0 - alpha;
+    let floor = alpha * uniform;
     for _ in 0..max_iter {
-        let mut next = vec![0.0; n];
-        for (i, row) in c.iter().enumerate() {
-            for (j, cij) in row.iter().enumerate() {
-                next[j] += cij * t[i];
+        next.fill(0.0);
+        for (row, &ti) in c.iter().zip(&t) {
+            for (dst, &cij) in next.iter_mut().zip(row) {
+                *dst += cij * ti;
             }
         }
-        for x in next.iter_mut() {
-            *x = (1.0 - alpha) * *x + alpha * uniform;
+        let mut diff = 0.0_f64;
+        for (nxt, &old) in next.iter_mut().zip(&t) {
+            *nxt = one_minus_alpha * *nxt + floor;
+            diff = diff.max((*nxt - old).abs());
         }
-        let diff: f64 = next
-            .iter()
-            .zip(&t)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0, f64::max);
-        t = next;
+        std::mem::swap(&mut t, &mut next);
         rounds += 1;
         if diff < tol {
             converged = true;
@@ -1063,8 +1111,17 @@ pub fn influence_matrix_with(
         .collect();
     let seat = seats(agents);
     let mut w = vec![vec![0.0; n]; n];
+    let mut last_from: Option<(&str, Option<usize>)> = None;
     for (from, to, wt) in trust {
-        let (Some(&i), Some(&j)) = (seat.get(from.as_str()), seat.get(to.as_str())) else {
+        let i = match last_from {
+            Some((k, v)) if k == from.as_str() => v,
+            _ => {
+                let v = seat.get(from.as_str()).copied();
+                last_from = Some((from.as_str(), v));
+                v
+            }
+        };
+        let (Some(i), Some(&j)) = (i, seat.get(to.as_str())) else {
             continue;
         };
         // A weight that is negative or not finite listens to nobody.
@@ -1072,15 +1129,25 @@ pub fn influence_matrix_with(
             w[i][j] += *wt;
         }
     }
-    let inbound: Vec<Option<f64>> = (0..n)
-        .map(|j| {
-            let named: Vec<f64> = (0..n)
-                .filter(|&i| i != j && w[i][j] > 0.0)
-                .map(|i| w[i][j])
-                .collect();
-            (!named.is_empty()).then(|| named.iter().sum::<f64>() / named.len() as f64)
-        })
-        .collect();
+    let inbound: Vec<Option<f64>> = match self_trust {
+        SelfTrust::Constant(_) => Vec::new(),
+        SelfTrust::Earned(_) => {
+            let mut sums = vec![0.0; n];
+            let mut counts = vec![0usize; n];
+            for (i, row) in w.iter().enumerate() {
+                for (j, &val) in row.iter().enumerate() {
+                    if i != j && val > 0.0 {
+                        sums[j] += val;
+                        counts[j] += 1;
+                    }
+                }
+            }
+            sums.into_iter()
+                .zip(counts)
+                .map(|(s, c)| (c > 0).then(|| s / c as f64))
+                .collect()
+        }
+    };
     for (i, row) in w.iter_mut().enumerate() {
         // A voter with no row of its own listens to everyone, itself
         // included, each in proportion to its discount, so equally when
@@ -1229,9 +1296,16 @@ fn apply(p: &[Vec<f64>], x0: &[Vec<f64>]) -> Vec<Vec<f64>> {
     let m = x0.first().map_or(0, Vec::len);
     p.iter()
         .map(|row| {
-            (0..m)
-                .map(|k| row.iter().zip(x0).map(|(pij, xj)| pij * xj[k]).sum())
-                .collect()
+            let mut out = vec![0.0; m];
+            for (&pij, xj) in row.iter().zip(x0) {
+                if pij == 0.0 {
+                    continue;
+                }
+                for (dst, &v) in out.iter_mut().zip(xj) {
+                    *dst += pij * v;
+                }
+            }
+            out
         })
         .collect()
 }
@@ -1320,23 +1394,41 @@ pub fn settle_with(ballots: &[Ballot], trust: &[(String, String, f64)], opts: &O
     let (n, m) = (setup.agents.len(), setup.options.len());
     let q = setup.pull.iter().copied().fold(0.0_f64, f64::max);
     let p = exact::fixed_point(&setup.w, &setup.pull).ok();
-    let target = p.as_ref().map(|p| apply(p, &setup.x0));
+    let mut target = if q >= 1.0 {
+        p.as_ref().map(|p| apply(p, &setup.x0))
+    } else {
+        None
+    };
     let mut x = setup.x0.clone();
+    let mut nxt = vec![vec![0.0; m]; n];
     let mut rounds = 0;
     let mut settled = false;
     let mut residual = f64::INFINITY;
     for r in 1..=opts.max_iter {
-        let mut nxt = vec![vec![0.0; m]; n];
-        for (((row, w_i), x0_i), s_i) in
-            nxt.iter_mut().zip(&setup.w).zip(&setup.x0).zip(&setup.pull)
+        let mut step = 0.0_f64;
+        for ((((row, prev), w_i), x0_i), &s_i) in nxt
+            .iter_mut()
+            .zip(&x)
+            .zip(&setup.w)
+            .zip(&setup.x0)
+            .zip(&setup.pull)
         {
-            for (k, cell) in row.iter_mut().enumerate() {
-                let heard: f64 = w_i.iter().zip(&x).map(|(wij, x_j)| wij * x_j[k]).sum();
-                *cell = (1.0 - s_i) * x0_i[k] + s_i * heard;
+            row.fill(0.0);
+            for (&wij, x_j) in w_i.iter().zip(&x) {
+                if wij == 0.0 {
+                    continue;
+                }
+                for (dst, &v) in row.iter_mut().zip(x_j) {
+                    *dst += wij * v;
+                }
+            }
+            let one_minus_s = 1.0 - s_i;
+            for ((cell, &x0k), &prevk) in row.iter_mut().zip(x0_i).zip(prev) {
+                *cell = one_minus_s * x0k + s_i * *cell;
+                step = step.max((*cell - prevk).abs());
             }
         }
-        let step = max_gap(&nxt, &x);
-        x = nxt;
+        std::mem::swap(&mut x, &mut nxt);
         rounds = r;
         residual = if q < 1.0 {
             (q * step + gamma(n + 2)) / (1.0 - q)
@@ -1354,6 +1446,9 @@ pub fn settle_with(ballots: &[Ballot], trust: &[(String, String, f64)], opts: &O
     // so when the rounds run out the distance to the closed form is read
     // instead.
     if !settled {
+        if target.is_none() {
+            target = p.as_ref().map(|p| apply(p, &setup.x0));
+        }
         if let Some(t) = &target {
             let measured = max_gap(&x, t);
             if measured < residual {
@@ -1409,19 +1504,25 @@ pub fn settle_exact(ballots: &[Ballot], trust: &[(String, String, f64)], opts: &
         return out;
     };
     let x = apply(&p, &setup.x0);
-    let stepped: Vec<Vec<f64>> = x
-        .iter()
-        .enumerate()
-        .map(|(i, row)| {
-            (0..row.len())
-                .map(|k| {
-                    let heard: f64 = setup.w[i].iter().zip(&x).map(|(wij, xj)| wij * xj[k]).sum();
-                    (1.0 - setup.pull[i]) * setup.x0[i][k] + setup.pull[i] * heard
-                })
-                .collect()
-        })
-        .collect();
-    let residual = max_gap(&stepped, &x);
+    let m = setup.options.len();
+    let mut residual = 0.0_f64;
+    let mut heard = vec![0.0; m];
+    for (((w_i, x0_i), xi), &s_i) in setup.w.iter().zip(&setup.x0).zip(&x).zip(&setup.pull) {
+        heard.fill(0.0);
+        for (&wij, xj) in w_i.iter().zip(&x) {
+            if wij == 0.0 {
+                continue;
+            }
+            for (dst, &v) in heard.iter_mut().zip(xj) {
+                *dst += wij * v;
+            }
+        }
+        let one_minus_s = 1.0 - s_i;
+        for ((&h, &x0k), &xik) in heard.iter().zip(x0_i).zip(xi) {
+            let stepped = one_minus_s * x0k + s_i * h;
+            residual = residual.max((stepped - xik).abs());
+        }
+    }
     outcome_of(setup, &x, Some(&p), 0, true, residual, "fj-exact")
 }
 
