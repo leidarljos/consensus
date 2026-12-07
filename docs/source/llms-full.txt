@@ -1,0 +1,6 @@
+# consensus — Full Technical Overview
+
+Canonical documentation: https://leidarljos.github.io/consensus/
+Source repository: https://github.com/leidarljos/consensus
+
+Weighted DeGroot and Seldon consensus engine with Lean 4 formal proofs.

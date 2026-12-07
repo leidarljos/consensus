@@ -1,0 +1,10 @@
+# consensus
+
+> Weighted DeGroot and Seldon consensus engine with Lean 4 formal proofs.
+
+Repository: https://github.com/leidarljos/consensus
+Documentation: https://leidarljos.github.io/consensus/
+
+## Optional
+
+- [Full technical overview](https://leidarljos.github.io/consensus/llms-full.txt)
