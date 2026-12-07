@@ -708,8 +708,8 @@ fn run() -> Result<()> {
                     .read_to_end(&mut buf)
                     .context("read capnp SettleRequest from stdin")?;
                 let req = decode_settle_request(&buf).context("decode capnp SettleRequest")?;
-                let ballots = one_ballot_each(req.ballots)
-                    .map_err(|e| anyhow::anyhow!("--capnp-in: {e}"))?;
+                let ballots =
+                    one_ballot_each(req.ballots).map_err(|e| anyhow::anyhow!("--capnp-in: {e}"))?;
                 if let Some((from, to, w)) = req
                     .trust
                     .iter()

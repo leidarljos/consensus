@@ -557,10 +557,7 @@ pub fn encode_prediction(p: &Prediction) -> capnp::Result<Vec<u8>> {
     {
         let mut out = message.init_root::<consensus_capnp::prediction::Builder<'_>>();
         out.set_agent(&p.agent);
-        write_named_floats(
-            out.reborrow().init_expect(p.expect.len() as u32),
-            &p.expect,
-        );
+        write_named_floats(out.reborrow().init_expect(p.expect.len() as u32), &p.expect);
     }
     message_bytes(&message)
 }

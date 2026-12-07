@@ -8,6 +8,7 @@ pub mod record;
 pub mod seldon;
 pub mod wire;
 
+#[rustfmt::skip]
 #[allow(dead_code, clippy::all, clippy::pedantic)]
 pub mod consensus_capnp;
 

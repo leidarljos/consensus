@@ -24,7 +24,11 @@ fn cli_capnp_round_trips_every_subcommand() {
         .args(["settle", "--ballots", ballots, "--trust", trust, "--capnp"])
         .output()
         .expect("spawn settle");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let outcome = decode_outcome(&out.stdout).expect("decode outcome");
     assert_eq!(outcome.options, vec!["hold", "ship"]);
     assert_eq!(outcome.shares.len(), 2);
@@ -68,7 +72,11 @@ fn cli_capnp_round_trips_every_subcommand() {
         .write_all(&req_bytes)
         .expect("write stdin");
     let out = child.wait_with_output().expect("wait settle");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let exact = decode_outcome(&out.stdout).expect("decode exact outcome");
     assert_eq!(exact.engine, "fj-exact");
     assert_eq!(exact.options, vec!["hold", "ship"]);
@@ -107,7 +115,14 @@ fn cli_capnp_round_trips_every_subcommand() {
     // surprising --capnp
     let preds = r#"[{"agent":"a","expect":{"ship":0.8,"hold":0.2}},{"agent":"b","expect":{"ship":0.2,"hold":0.8}}]"#;
     let surp_out = Command::new(bin())
-        .args(["surprising", "--ballots", ballots, "--predictions", preds, "--capnp"])
+        .args([
+            "surprising",
+            "--ballots",
+            ballots,
+            "--predictions",
+            preds,
+            "--capnp",
+        ])
         .output()
         .expect("spawn surprising");
     assert!(surp_out.status.success());
@@ -116,7 +131,14 @@ fn cli_capnp_round_trips_every_subcommand() {
 
     // rounds --capnp
     let rds_out = Command::new(bin())
-        .args(["rounds", "--agents", "a,b", "--susceptibility", "0.5", "--capnp"])
+        .args([
+            "rounds",
+            "--agents",
+            "a,b",
+            "--susceptibility",
+            "0.5",
+            "--capnp",
+        ])
         .output()
         .expect("spawn rounds");
     assert!(rds_out.status.success());
@@ -137,20 +159,14 @@ fn non_finite_confidence_does_not_corrupt_bin_zero() {
 
 #[test]
 fn seldon_rejects_non_finite_opinion() {
-    let dir = std::env::temp_dir().join(format!(
-        "ljos-consensus-nan-seldon-{}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("ljos-consensus-nan-seldon-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("opinions_1.txt"), "0, NaN\n1, 0.5\n").unwrap();
-    let err = ljos_consensus::seldon::parse_opinions_dir(
-        &dir,
-        &["hold".into(), "ship".into()],
-        10,
-        1e-6,
-    )
-    .unwrap_err();
+    let err =
+        ljos_consensus::seldon::parse_opinions_dir(&dir, &["hold".into(), "ship".into()], 10, 1e-6)
+            .unwrap_err();
     assert!(err.to_string().contains("non-finite"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
