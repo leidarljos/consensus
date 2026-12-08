@@ -683,16 +683,22 @@ pub struct ConfidenceBins {
     pub bins: BTreeMap<u16, (u32, u32)>,
 }
 
-fn thousandth(stated: f64) -> u16 {
-    (stated.clamp(0.0, 1.0) * 1000.0).round() as u16
+fn thousandth(stated: f64) -> Option<u16> {
+    if !stated.is_finite() {
+        return None;
+    }
+    Some((stated.clamp(0.0, 1.0) * 1000.0).round() as u16)
 }
 
 /// Add one stated confidence. `correct` is whether the choice matched the
-/// outcome.
+/// outcome. Non-finite confidences are ignored so `NaN` cannot pollute bin 0.
 #[must_use]
 pub fn observe_confidence(bins: &ConfidenceBins, stated: f64, correct: bool) -> ConfidenceBins {
     let mut next = bins.clone();
-    let slot = next.bins.entry(thousandth(stated)).or_insert((0, 0));
+    let Some(bin) = thousandth(stated) else {
+        return next;
+    };
+    let slot = next.bins.entry(bin).or_insert((0, 0));
     slot.0 += 1;
     if correct {
         slot.1 += 1;
@@ -705,9 +711,13 @@ pub fn observe_confidence(bins: &ConfidenceBins, stated: f64, correct: bool) -> 
 /// Zadrozny and Elkan replace a score by the empirical rate of its bin
 /// (doi:10.1145/775047.775151). A thousandth with no earlier statement
 /// comes back as `stated` itself: there is nothing to replace it with.
+/// A non-finite confidence returns `0.0`.
 #[must_use]
 pub fn calibrated_confidence(bins: &ConfidenceBins, stated: f64) -> f64 {
-    match bins.bins.get(&thousandth(stated)) {
+    let Some(bin) = thousandth(stated) else {
+        return 0.0;
+    };
+    match bins.bins.get(&bin) {
         Some((n, hits)) if *n > 0 => f64::from(*hits) / f64::from(*n),
         _ => stated.clamp(0.0, 1.0),
     }

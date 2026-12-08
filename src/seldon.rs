@@ -276,6 +276,12 @@ fn parse_opinions_file(path: &Path) -> Result<Vec<f64>, SeldonError> {
             path: path.to_path_buf(),
             msg: format!("line {}: opinion: {e}", lineno + 1),
         })?;
+        if !val.is_finite() {
+            return Err(SeldonError::Parse {
+                path: path.to_path_buf(),
+                msg: format!("line {}: non-finite opinion {first}", lineno + 1),
+            });
+        }
         rows.push((idx, val));
     }
     if rows.is_empty() {

@@ -1,11 +1,16 @@
 //! `ljos-consensus settle`: DeGroot here; `seldon` on PATH is the ODE.
 
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 
 use anyhow::{bail, Context, Result};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use ljos_consensus::seldon::{parse_opinions_dir, seldon_absent_line, write_seldon_inputs};
+use ljos_consensus::wire::{
+    decode_settle_request, encode_correlation, encode_outcome, encode_reliability,
+    encode_reputation, encode_rounds, encode_surprise, ReliabilityWire, ReputationWire, RoundsWire,
+};
 use ljos_consensus::{
     anchors_from_json, ballots_from_json, fj_contraction_bound, fj_rounds_to_tol, one_ballot_each,
     settle_energy, settle_exact, settle_with, trust_from_json, Ballot, Opts, SelfTrust,
@@ -82,6 +87,12 @@ enum Cmd {
         /// `iterate` (the default): the DeGroot / Friedkin-Johnsen fixed point by iteration, stopped on a bound. `exact`: the closed-form fixed point. `energy`: the minimum of the Friedkin-Johnsen energy under a constant `--self-weight` and no discount, found by rgmin; the influence is symmetrised.
         #[arg(long, value_enum, default_value_t = Engine::Iterate)]
         engine: Engine,
+        /// Write the outcome as a binary Cap'n Proto message on stdout.
+        #[arg(long)]
+        capnp: bool,
+        /// Read a Cap'n Proto SettleRequest from stdin instead of JSON flags.
+        #[arg(long)]
+        capnp_in: bool,
     },
     /// How much the voters share their mistakes.
     ///
@@ -120,6 +131,9 @@ enum Cmd {
         /// test holds its level on any count of shared items.
         #[arg(long, hide = true)]
         min_shared: Option<usize>,
+        /// Write the correlation reading as a binary Cap'n Proto message on stdout.
+        #[arg(long)]
+        capnp: bool,
     },
     /// The surprisingly popular answer.
     ///
@@ -136,6 +150,9 @@ enum Cmd {
         /// JSON array of {agent, expect}, expect an option or {option: share}
         #[arg(long)]
         predictions: String,
+        /// Write the surprise reading as a binary Cap'n Proto message on stdout.
+        #[arg(long)]
+        capnp: bool,
     },
     /// A global standing per voter from the trust rows.
     ///
@@ -150,6 +167,9 @@ enum Cmd {
         /// Pull toward a uniform pre-trust; the floor a voter nobody weighs keeps.
         #[arg(long, default_value_t = 0.15, value_parser = finite_alpha, allow_hyphen_values = true)]
         alpha: f64,
+        /// Write the reputation result as a binary Cap'n Proto message on stdout.
+        #[arg(long)]
+        capnp: bool,
     },
     /// Estimate each voter's reliability from many items with no known truth.
     ///
@@ -175,6 +195,9 @@ enum Cmd {
         /// EM rounds over the items' hidden answers and the voters' accuracies.
         #[arg(long, default_value_t = 20)]
         rounds: usize,
+        /// Write the reliability result as a binary Cap'n Proto message on stdout.
+        #[arg(long)]
+        capnp: bool,
     },
     /// The contraction bound of an anchored settle, and the round count it guarantees.
     ///
@@ -195,6 +218,75 @@ enum Cmd {
         /// The distance the predicted round count is guaranteed to reach.
         #[arg(long, default_value_t = Opts::default().tol)]
         tol: f64,
+        /// Write the rounds report as a binary Cap'n Proto message on stdout.
+        #[arg(long)]
+        capnp: bool,
+    },
+    /// Ground-truth-free peer prediction via Determinant Mutual Information (DMI).
+    ///
+    /// Kong (STOC 2020 / JACM 2024): scores each voter by the averaged product
+    /// of disjoint-split contingency matrix determinants, flagging constant
+    /// or signal-free voters at zero.
+    PeerScore {
+        /// JSON array of items, each an array of {agent, choice}.
+        #[arg(long)]
+        items: Option<String>,
+        /// Read every issue of this tracker project that has two or more ballots.
+        #[arg(long)]
+        project: Option<String>,
+        /// Deterministic disjoint half-splits averaged per voter pair.
+        #[arg(long, default_value_t = 32)]
+        splits: usize,
+    },
+    /// Extremized log-odds probability pooling.
+    ///
+    /// Satopaa et al. (Management Science 2014/2016) / Baron et al. (2014):
+    /// aggregates probabilistic forecasts in log-odds space and extremizes by
+    /// `--alpha` to correct linear-pool underconfidence.
+    Pool {
+        /// JSON array of {agent, probs: {option: p}} or binary {agent, prob: p}.
+        #[arg(long)]
+        forecasts: String,
+        /// Optional JSON object of agent to non-negative weight.
+        #[arg(long)]
+        weights: Option<String>,
+        /// Extremization exponent (default 2.0; 1.0 is geometric pool).
+        #[arg(long, default_value_t = ljos_consensus::pool::DEFAULT_ALPHA)]
+        alpha: f64,
+    },
+    /// Altafini signed-graph opinion dynamics & Harary structural balance.
+    ///
+    /// Accepts antagonistic trust weights in [-1, 1], classifies structural
+    /// balance (bipartite camps vs frustrated cycles), and settles signed
+    /// consensus (bipartite polarization vs neutralization).
+    Signed {
+        /// Tracker issue id. Ballots come from `vissue vote ID --json` when `--ballots` is absent.
+        #[arg(long)]
+        issue: Option<String>,
+        /// JSON array of {agent, choice}.
+        #[arg(long)]
+        ballots: Option<String>,
+        /// JSON array of signed `{from, to, weight}` or `[from, to, weight]` edges.
+        #[arg(long)]
+        trust: String,
+        /// Aperiodic step size in (0, 1).
+        #[arg(long, default_value_t = 0.5)]
+        step: f64,
+        /// Maximum iterations.
+        #[arg(long, default_value_t = 500)]
+        max_iter: usize,
+        /// Convergence tolerance.
+        #[arg(long, default_value_t = 1e-9)]
+        tol: f64,
+    },
+    /// Forecast calibration diagnostics: ECE, ACE, Brier, BSS, Log Loss, Wilson 95% CI.
+    CalibrateScores {
+        /// JSON array of {agent, prob, outcome} (outcome bool or 0/1).
+        #[arg(long)]
+        records: String,
+        /// Number of bins for ECE and ACE (default 10).
+        #[arg(long, default_value_t = 10)]
+        bins: usize,
     },
 }
 
@@ -422,6 +514,22 @@ fn command_help_argv(mut args: Vec<String>) -> Vec<String> {
     args
 }
 
+fn write_stdout_bytes(bytes: &[u8]) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(bytes)?;
+    out.flush()?;
+    Ok(())
+}
+
+fn emit_outcome(outcome: &ljos_consensus::Outcome, capnp: bool) -> Result<()> {
+    if capnp {
+        write_stdout_bytes(&encode_outcome(outcome)?)?;
+    } else {
+        println!("{}", serde_json::to_string_pretty(outcome)?);
+    }
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let args = command_help_argv(std::env::args().collect());
     let parsed = command()
@@ -436,6 +544,7 @@ fn run() -> Result<()> {
             issue,
             ballots,
             predictions,
+            capnp,
         } => {
             let ballots = if let (Some(id), None) = (issue.as_deref(), ballots.as_deref()) {
                 issue_ballots(id)?
@@ -448,12 +557,17 @@ fn run() -> Result<()> {
             for line in &out.ignored {
                 eprintln!("{line}");
             }
-            println!("{}", serde_json::to_string_pretty(&out)?);
+            if capnp {
+                write_stdout_bytes(&encode_surprise(&out)?)?;
+            } else {
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            }
         }
         Cmd::Reputation {
             trust,
             agents,
             alpha,
+            capnp,
         } => {
             let rows =
                 trust_from_json(&trust).map_err(|e| flag_json("--trust", TRUST_SHAPE, &e))?;
@@ -482,29 +596,7 @@ fn run() -> Result<()> {
             if !(0.0..=1.0).contains(&flagged) {
                 eprintln!("alpha {flagged} is outside [0, 1]; using {alpha}");
             }
-            // Each step is t' = (1 - alpha) C^T t + alpha p, with p the
-            // uniform pre-trust. C is nonnegative and each of its rows sums
-            // to one, so C^T is column-stochastic: for any x,
-            // ||C^T x||_1 = sum_j |sum_i C_ij x_i| <= sum_i |x_i| = ||x||_1.
-            // C^T does not expand L1 distance. The pre-trust term is the same
-            // on both standings and cancels in a difference, so the distance
-            // shrinks by (1 - alpha) each step. For alpha in (0, 1] that is
-            // a contraction. Two standings start at most two apart in L1, so
-            // half that distance starts at most one and shrinks by the same
-            // factor: ceil(ln(tol) / ln(1 - alpha)) rounds bring it under tol.
-            // fj_rounds_to_tol returns one more than that ceiling, counting
-            // the opening step the way the settle does. That count is the
-            // budget below.
-            //
-            // tol is Opts::default().tol. A standing is a share of one, and
-            // this is the tolerance the settle derives so truncation and
-            // binary64 rounding stay under the tie test on the largest panel
-            // it can decide: twice gamma(SUPPORTED_VOTERS + 2) divided by
-            // (1 - CONTRACTION_BOUND).
             let tol = Opts::default().tol;
-            // A stop tolerance of zero runs every derived round. A positive
-            // one would return when the step is already small, and the
-            // printed count would not be the contraction count.
             let run_every_round = 0.0;
             let contraction_rounds = if alpha > 0.0 {
                 fj_rounds_to_tol(1.0 - alpha, tol)
@@ -514,15 +606,6 @@ fn run() -> Result<()> {
             let (max_iter, stop_tol, by_contraction) = if let Some(rounds) = contraction_rounds {
                 (rounds, run_every_round, true)
             } else {
-                // fj_rounds_to_tol has no count when the factor is 0 or 1.
-                // At alpha 0, and when alpha is so small that 1 - alpha is
-                // 1 in binary64, the matrix does not have to shrink distance:
-                // two standings can swap for every step, and no round count
-                // reaches tol. The cap is the budget this binary already uses
-                // when a contraction argument gives none, and converged is
-                // false when that cap is what stops the run. At alpha 1 the
-                // factor is 0, so the trust term vanishes and the first step
-                // is the pre-trust: the iteration meets tol at once.
                 (UNBOUNDED_MAX_ITER, tol, false)
             };
             let run = ljos_consensus::eigentrust(&names, &rows, alpha, max_iter, stop_tol);
@@ -541,30 +624,51 @@ fn run() -> Result<()> {
                 .map(String::as_str)
                 .zip(run.values.iter().copied())
                 .collect();
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "alpha": alpha,
-                    "converged": converged,
-                    "rounds": run.rounds,
-                    "standing": map,
-                    "unrated": unrated,
-                }))?
-            );
+            if capnp {
+                let wire = ReputationWire {
+                    alpha,
+                    converged,
+                    rounds: run.rounds,
+                    standing: map.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+                    unrated: unrated.into_iter().map(str::to_string).collect(),
+                };
+                write_stdout_bytes(&encode_reputation(&wire)?)?;
+            } else {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "alpha": alpha,
+                        "converged": converged,
+                        "rounds": run.rounds,
+                        "standing": map,
+                        "unrated": unrated,
+                    }))?
+                );
+            }
         }
         Cmd::Reliability {
             items,
             project,
             rounds,
+            capnp,
         } => {
             let items = load_items("reliability", items.as_deref(), project.as_deref())?;
             let (accuracy, ran) = ljos_consensus::dawid_skene_with_rounds(&items, rounds);
-            let out = serde_json::json!({
-                "items": items.len(),
-                "rounds": ran,
-                "accuracy": accuracy,
-            });
-            println!("{}", serde_json::to_string_pretty(&out)?);
+            if capnp {
+                let wire = ReliabilityWire {
+                    items: items.len(),
+                    rounds: ran,
+                    accuracy,
+                };
+                write_stdout_bytes(&encode_reliability(&wire)?)?;
+            } else {
+                let out = serde_json::json!({
+                    "items": items.len(),
+                    "rounds": ran,
+                    "accuracy": accuracy,
+                });
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            }
         }
         Cmd::Correlation {
             items,
@@ -573,6 +677,7 @@ fn run() -> Result<()> {
             gate,
             rounds,
             min_shared: _,
+            capnp,
         } => {
             // `--items` wins, as `load_items` does. `--truths` lines up with
             // the positions `items_from_json` kept. What `--project` returns
@@ -591,13 +696,18 @@ fn run() -> Result<()> {
                 }
             };
             let reading = ljos_consensus::correlation::correlation(&items, &truths, rounds, gate);
-            println!("{}", serde_json::to_string_pretty(&reading)?);
+            if capnp {
+                write_stdout_bytes(&encode_correlation(&reading)?)?;
+            } else {
+                println!("{}", serde_json::to_string_pretty(&reading)?);
+            }
         }
         Cmd::Rounds {
             agents,
             susceptibility,
             susceptibility_of,
             tol,
+            capnp,
         } => {
             let names: Vec<String> = agents
                 .split(',')
@@ -610,13 +720,34 @@ fn run() -> Result<()> {
             if !(0.0..=1.0).contains(&susceptibility) {
                 bail!("--susceptibility must be in [0, 1], got {susceptibility}");
             }
+            if !tol.is_finite() {
+                bail!("--tol must be a finite number, got {tol}");
+            }
             let anchors = match susceptibility_of.as_deref() {
                 Some(raw) => anchors_from_json(raw)
                     .map_err(|e| flag_json("--susceptibility-of", ANCHORS_SHAPE, &e))?,
                 None => std::collections::BTreeMap::new(),
             };
             let out = rounds_report(&names, susceptibility, &anchors, tol);
-            println!("{}", serde_json::to_string_pretty(&out)?);
+            if capnp {
+                let bound = fj_contraction_bound(&names, susceptibility, &anchors);
+                let predicted_rounds = fj_rounds_to_tol(bound, tol);
+                let note = predicted_rounds.is_none().then(|| {
+                    "no contraction: every susceptibility is 1 (or tol is outside (0, 1)); \
+                     convergence is asymptotic under Berger's closed-group conditions"
+                        .to_string()
+                });
+                let wire = RoundsWire {
+                    agents: names.len(),
+                    bound,
+                    tol,
+                    predicted_rounds,
+                    note,
+                };
+                write_stdout_bytes(&encode_rounds(&wire)?)?;
+            } else {
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            }
         }
         Cmd::Settle {
             issue,
@@ -624,21 +755,82 @@ fn run() -> Result<()> {
             trust,
             seldon: use_seldon,
             out,
-            self_weight,
-            self_trust,
+            mut self_weight,
+            mut self_trust,
             discount_of,
-            susceptibility,
+            mut susceptibility,
             susceptibility_of,
-            epsilon,
+            mut epsilon,
             epsilon_of,
-            max_iter,
-            tol,
-            engine,
+            mut max_iter,
+            mut tol,
+            mut engine,
+            capnp,
+            capnp_in,
         } => {
-            let ballots = if let (Some(id), None) = (issue.as_deref(), ballots.as_deref()) {
-                issue_ballots(id)?
+            let (ballots, trust, anchors, discount, epsilons_map) = if capnp_in {
+                let mut buf = Vec::new();
+                std::io::stdin()
+                    .read_to_end(&mut buf)
+                    .context("read capnp SettleRequest from stdin")?;
+                let req = decode_settle_request(&buf).context("decode capnp SettleRequest")?;
+                let ballots =
+                    one_ballot_each(req.ballots).map_err(|e| anyhow::anyhow!("--capnp-in: {e}"))?;
+                if let Some((from, to, w)) = req
+                    .trust
+                    .iter()
+                    .find(|(_, _, w)| !w.is_finite() || *w < 0.0)
+                {
+                    bail!("--capnp-in trust {from}->{to}: weight must be finite and not negative, got {w}");
+                }
+                if let Some((a, s)) = req.anchors.iter().find(|(_, s)| !(0.0..=1.0).contains(*s)) {
+                    bail!("--capnp-in anchors: {a} must be in [0, 1], got {s}");
+                }
+                self_weight = req.self_weight;
+                self_trust = if req.constant_self_trust {
+                    SelfTrustArg::Constant
+                } else {
+                    SelfTrustArg::Earned
+                };
+                susceptibility = req.susceptibility;
+                epsilon = req.epsilon;
+                max_iter = req.max_iter;
+                tol = req.tol;
+                engine = match req.engine.as_str() {
+                    "" | "iterate" => Engine::Iterate,
+                    "exact" => Engine::Exact,
+                    "energy" => Engine::Energy,
+                    other => bail!("--capnp-in: unknown engine {other:?}"),
+                };
+                (
+                    ballots,
+                    req.trust,
+                    req.anchors,
+                    req.discount,
+                    Some(req.epsilons),
+                )
             } else {
-                load_ballots(ballots.as_deref())?
+                let ballots = if let (Some(id), None) = (issue.as_deref(), ballots.as_deref()) {
+                    issue_ballots(id)?
+                } else {
+                    load_ballots(ballots.as_deref())?
+                };
+                let anchors = match susceptibility_of.as_deref() {
+                    Some(raw) => anchors_from_json(raw)
+                        .map_err(|e| flag_json("--susceptibility-of", ANCHORS_SHAPE, &e))?,
+                    None => std::collections::BTreeMap::new(),
+                };
+                let trust = match trust.as_deref() {
+                    Some(raw) => {
+                        trust_from_json(raw).map_err(|e| flag_json("--trust", TRUST_SHAPE, &e))?
+                    }
+                    None => Vec::new(),
+                };
+                let discount = match discount_of.as_deref() {
+                    Some(raw) => discount_from_json(raw)?,
+                    None => std::collections::BTreeMap::new(),
+                };
+                (ballots, trust, anchors, discount, None)
             };
             if ballots.is_empty() {
                 bail!("settle: no ballots, so nothing to settle");
@@ -651,29 +843,26 @@ fn run() -> Result<()> {
             };
             let (max_iter, tol) = (max_iter.unwrap_or(cap), tol.unwrap_or(derived.tol));
             check_settle_args(self_weight, susceptibility, epsilon, tol)?;
-            let anchors = match susceptibility_of.as_deref() {
-                Some(raw) => anchors_from_json(raw)
-                    .map_err(|e| flag_json("--susceptibility-of", ANCHORS_SHAPE, &e))?,
-                None => std::collections::BTreeMap::new(),
-            };
-            let trust = match trust.as_deref() {
-                Some(raw) => {
-                    trust_from_json(raw).map_err(|e| flag_json("--trust", TRUST_SHAPE, &e))?
-                }
-                None => Vec::new(),
-            };
             if let Some(eps) = epsilon {
                 // `--epsilon` reads neither flag. Name the ones the seat typed.
                 note_ignored(
                     "--epsilon",
                     &ignored_spellings(Some(&engine), Some(&self_trust)),
                 );
-                let bounds = match epsilon_of.as_deref() {
-                    Some(raw) => bounds_from_json(raw)?,
-                    None => std::collections::BTreeMap::new(),
+                let bounds = match epsilons_map {
+                    Some(map) => {
+                        if let Some((a, e)) = map.iter().find(|(_, e)| !(0.0..=2.0).contains(*e)) {
+                            bail!("--capnp-in epsilons: {a} must be in [0, 2], got {e}");
+                        }
+                        map
+                    }
+                    None => match epsilon_of.as_deref() {
+                        Some(raw) => bounds_from_json(raw)?,
+                        None => std::collections::BTreeMap::new(),
+                    },
                 };
                 let outcome = ljos_consensus::settle_bounded(&ballots, eps, &bounds, max_iter, tol);
-                println!("{}", serde_json::to_string_pretty(&outcome)?);
+                emit_outcome(&outcome, capnp)?;
                 return Ok(());
             }
             if use_seldon && !anchors.is_empty() {
@@ -701,7 +890,7 @@ fn run() -> Result<()> {
                     tol,
                     &dir,
                 )? {
-                    println!("{}", serde_json::to_string_pretty(&outcome)?);
+                    emit_outcome(&outcome, capnp)?;
                 }
             } else if engine == Engine::Energy {
                 let any_anchor = ballots
@@ -728,16 +917,15 @@ fn run() -> Result<()> {
                     max_iter,
                     tol,
                 );
-                println!("{}", serde_json::to_string_pretty(&outcome)?);
+                emit_outcome(&outcome, capnp)?;
             } else {
                 let self_trust = match self_trust {
                     SelfTrustArg::Earned => SelfTrust::Earned(self_weight),
                     SelfTrustArg::Constant => SelfTrust::Constant(self_weight),
                 };
-                let discount = match discount_of.as_deref() {
-                    Some(raw) => discount_from_json(raw)?,
-                    None => std::collections::BTreeMap::new(),
-                };
+                if let Some((a, d)) = discount.iter().find(|(_, d)| !(0.0..=1.0).contains(*d)) {
+                    bail!("discount: {a} must be in [0, 1], got {d}");
+                }
                 let opts = Opts {
                     self_trust,
                     susceptibility,
@@ -751,8 +939,62 @@ fn run() -> Result<()> {
                     Engine::Iterate => settle_with(&ballots, &trust, &opts),
                     Engine::Energy => unreachable!("energy is settled above"),
                 };
-                println!("{}", serde_json::to_string_pretty(&outcome)?);
+                emit_outcome(&outcome, capnp)?;
             }
+        }
+        Cmd::PeerScore {
+            items,
+            project,
+            splits,
+        } => {
+            let items = load_items("peer-score", items.as_deref(), project.as_deref())?;
+            let report = ljos_consensus::dmi::dmi_peer_scores(&items, splits);
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Cmd::Pool {
+            forecasts,
+            weights,
+            alpha,
+        } => {
+            let parsed = ljos_consensus::pool::forecasts_from_json(&forecasts)
+                .map_err(|e| flag_json("--forecasts", "a JSON array of {agent, probs}", &e))?;
+            let wmap: std::collections::BTreeMap<String, f64> = match weights.as_deref() {
+                Some(raw) => serde_json::from_str(raw).map_err(|e| {
+                    flag_json(
+                        "--weights",
+                        "a JSON object of agent to weight",
+                        &e.to_string(),
+                    )
+                })?,
+                None => std::collections::BTreeMap::new(),
+            };
+            let out = ljos_consensus::pool::extremized_log_odds_pool(&parsed, &wmap, alpha);
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        Cmd::Signed {
+            issue,
+            ballots,
+            trust,
+            step,
+            max_iter,
+            tol,
+        } => {
+            let ballots = if let (Some(id), None) = (issue.as_deref(), ballots.as_deref()) {
+                issue_ballots(id)?
+            } else {
+                load_ballots(ballots.as_deref())?
+            };
+            let edges = ljos_consensus::signed::signed_trust_from_json(&trust)
+                .map_err(|e| flag_json("--trust", TRUST_SHAPE, &e))?;
+            let out = ljos_consensus::signed::settle_signed(&ballots, &edges, step, max_iter, tol);
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        Cmd::CalibrateScores { records, bins } => {
+            let parsed = ljos_consensus::calibration::records_from_json(&records).map_err(|e| {
+                flag_json("--records", "a JSON array of {agent, prob, outcome}", &e)
+            })?;
+            let report = ljos_consensus::calibration::evaluate_calibration(&parsed, bins);
+            println!("{}", serde_json::to_string_pretty(&report)?);
         }
     }
     Ok(())

@@ -4,6 +4,13 @@ Versions follow semver at 0.x: a minor bump is a feature, a patch is a fix.
 
 <!-- towncrier release notes start -->
 
+## 0.11.0 (2026-12-08)
+
+### Features
+
+- Add a Cap'n Proto wire codec, guard non-finite consensus floats, optimize the exact stationary solver and iterative Tarjan SCC paths, and add DMI peer prediction, extremized log-odds pooling, Altafini signed dynamics, and calibration metrics.
+
+
 ## 0.10.2 (2026-11-18)
 
 ### Fixes

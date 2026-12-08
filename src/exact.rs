@@ -68,56 +68,104 @@ pub fn fixed_point(w: &[Vec<f64>], s: &[f64]) -> Result<Vec<Vec<f64>>, Unsettled
     // A walk from voter i steps to j with probability a_ij, stops on its own
     // ballot with 1 - s_i, and stops on a class's average once it enters
     // the class; P_R says where it stops. `to` holds the steps within the
-    // rest, `stop` the stopping mass by column of P.
+    // rest (flat m x m), `stop` the stopping mass by column of P (flat m x n).
     let rest: Vec<usize> = (0..n).filter(|&i| in_class[i] == usize::MAX).collect();
     let m = rest.len();
-    let mut to: Vec<Vec<f64>> = rest
-        .iter()
-        .map(|&i| rest.iter().map(|&j| a[i][j]).collect())
-        .collect();
-    let mut stop: Vec<Vec<f64>> = rest
-        .iter()
-        .map(|&i| {
-            let mut row = vec![0.0; n];
-            row[i] = 1.0 - s[i];
-            for k in (0..n).filter(|&k| in_class[k] != usize::MAX && a[i][k] > 0.0) {
-                for (x, pkj) in row.iter_mut().zip(&p[k]) {
-                    *x += a[i][k] * pkj;
+    if m == 0 {
+        return Ok(p);
+    }
+    let mut to = vec![0.0; m * m];
+    let mut stop = vec![0.0; m * n];
+    for (ri, &i) in rest.iter().enumerate() {
+        let to_row = &mut to[ri * m..(ri + 1) * m];
+        let a_i = &a[i];
+        for (rj, &j) in rest.iter().enumerate() {
+            to_row[rj] = a_i[j];
+        }
+        let stop_row = &mut stop[ri * n..(ri + 1) * n];
+        stop_row[i] = 1.0 - s[i];
+        for (k, &aik) in a_i.iter().enumerate() {
+            if in_class[k] != usize::MAX && aik > 0.0 {
+                for (x, &pkj) in stop_row.iter_mut().zip(&p[k]) {
+                    *x += aik * pkj;
                 }
             }
-            row
-        })
-        .collect();
-    let mut out = vec![0.0; m];
-    for r in 0..m {
-        out[r] = to[r][r + 1..].iter().sum::<f64>() + stop[r].iter().sum::<f64>();
-        if out[r] <= 0.0 {
-            return Err(Unsettled::Singular(out[r]));
         }
-        let (done, later) = to.split_at_mut(r + 1);
-        let (stop_done, stop_later) = stop.split_at_mut(r + 1);
-        for (to_i, stop_i) in later.iter_mut().zip(stop_later.iter_mut()) {
-            let f = to_i[r] / out[r];
+    }
+    let mut out = vec![0.0; m];
+    let mut nz_to: Vec<(usize, f64)> = Vec::with_capacity(m);
+    let mut nz_stop: Vec<(usize, f64)> = Vec::with_capacity(n);
+    for r in 0..m {
+        let to_r_start = r * m;
+        let stop_r_start = r * n;
+        let rem_to = m - (r + 1);
+        nz_to.clear();
+        let mut out_r = 0.0;
+        for (off, &v) in to[to_r_start + r + 1..to_r_start + m].iter().enumerate() {
+            if v != 0.0 {
+                out_r += v;
+                nz_to.push((r + 1 + off, v));
+            }
+        }
+        nz_stop.clear();
+        for (j, &v) in stop[stop_r_start..stop_r_start + n].iter().enumerate() {
+            if v != 0.0 {
+                out_r += v;
+                nz_stop.push((j, v));
+            }
+        }
+        out[r] = out_r;
+        if out_r <= 0.0 {
+            return Err(Unsettled::Singular(out_r));
+        }
+        let sparse_to = nz_to.len() * 4 < rem_to;
+        let sparse_stop = nz_stop.len() * 4 < n;
+        let (to_head, to_tail) = to.split_at_mut((r + 1) * m);
+        let to_pivot = &to_head[to_r_start..to_r_start + m];
+        let (stop_head, stop_tail) = stop.split_at_mut((r + 1) * n);
+        let stop_pivot = &stop_head[stop_r_start..stop_r_start + n];
+        for idx in 0..(m - (r + 1)) {
+            let to_i = &mut to_tail[idx * m..(idx + 1) * m];
+            let f = to_i[r] / out_r;
             if f == 0.0 {
                 continue;
             }
-            for (x, y) in to_i[r + 1..].iter_mut().zip(&done[r][r + 1..]) {
-                *x += f * y;
+            if sparse_to {
+                for &(c, y) in &nz_to {
+                    to_i[c] += f * y;
+                }
+            } else {
+                for (x, &y) in to_i[r + 1..].iter_mut().zip(&to_pivot[r + 1..]) {
+                    *x += f * y;
+                }
             }
-            for (x, y) in stop_i.iter_mut().zip(&stop_done[r]) {
-                *x += f * y;
+            let stop_i = &mut stop_tail[idx * n..(idx + 1) * n];
+            if sparse_stop {
+                for &(j, y) in &nz_stop {
+                    stop_i[j] += f * y;
+                }
+            } else {
+                for (x, &y) in stop_i.iter_mut().zip(stop_pivot) {
+                    *x += f * y;
+                }
             }
         }
     }
     for r in (0..m).rev() {
-        let mut row = std::mem::take(&mut stop[r]);
+        let mut row = stop[r * n..(r + 1) * n].to_vec();
+        let to_row = &to[r * m..(r + 1) * m];
         for c in r + 1..m {
-            for (x, y) in row.iter_mut().zip(&p[rest[c]]) {
-                *x += to[r][c] * y;
+            let w_rc = to_row[c];
+            if w_rc == 0.0 {
+                continue;
+            }
+            for (x, &y) in row.iter_mut().zip(&p[rest[c]]) {
+                *x += w_rc * y;
             }
         }
+        let inv_out = out[r];
         for x in &mut row {
-            *x /= out[r];
+            *x /= inv_out;
         }
         p[rest[r]] = row;
     }
@@ -131,9 +179,17 @@ pub fn social_power(p: &[Vec<f64>]) -> Vec<f64> {
     if n == 0 {
         return Vec::new();
     }
-    (0..n)
-        .map(|j| p.iter().map(|row| row[j]).sum::<f64>() / n as f64)
-        .collect()
+    let mut c = vec![0.0; n];
+    for row in p {
+        for (ci, &v) in c.iter_mut().zip(row) {
+            *ci += v;
+        }
+    }
+    let inv_n = n as f64;
+    for ci in &mut c {
+        *ci /= inv_n;
+    }
+    c
 }
 
 /// How many equal voters the social power is worth: `1 / sum c_i^2`, the
@@ -151,65 +207,114 @@ pub fn effective_voters(c: &[f64]) -> f64 {
 }
 
 /// The strongly connected groups of `a`'s graph that no edge leaves and in
-/// which every voter listens fully: the DeGroot classes. No edge leaves a
-/// class, so a path between two of its voters never passes a voter that
-/// keeps some of its ballot, and reachability is taken among the voters
-/// that listen fully alone. A panel where every voter keeps some of its
-/// ballot has no class and pays no closure.
+/// which every voter listens fully: the DeGroot classes. Computed in O(V + E)
+/// via iterative Tarjan's SCC (Tarjan 1972, doi:10.1137/0201010) over the
+/// voters that listen fully, then checked for no outgoing edges.
 fn closed_listening_classes(a: &[Vec<f64>], s: &[f64]) -> Vec<Vec<usize>> {
     let n = a.len();
     let listening: Vec<usize> = (0..n).filter(|&i| s[i] >= 1.0).collect();
     let l = listening.len();
-    let mut reach = vec![vec![false; l]; l];
-    for (x, &i) in listening.iter().enumerate() {
-        reach[x][x] = true;
-        for (y, &j) in listening.iter().enumerate() {
-            if a[i][j] > 0.0 {
-                reach[x][y] = true;
-            }
-        }
+    if l == 0 {
+        return Vec::new();
     }
-    for k in 0..l {
-        for x in 0..l {
-            if reach[x][k] {
-                for y in 0..l {
-                    if reach[k][y] {
-                        reach[x][y] = true;
+    // Iterative Tarjan's SCC over `0..l`.
+    let mut index = vec![usize::MAX; l];
+    let mut lowlink = vec![0usize; l];
+    let mut on_stack = vec![false; l];
+    let mut tarjan_stack: Vec<usize> = Vec::with_capacity(l);
+    let mut call_stack: Vec<(usize, usize)> = Vec::with_capacity(l);
+    let mut next_index = 0usize;
+    let mut comp = vec![usize::MAX; n];
+    let mut comp_id = 0usize;
+    let mut out = Vec::new();
+
+    for start in 0..l {
+        if index[start] != usize::MAX {
+            continue;
+        }
+        index[start] = next_index;
+        lowlink[start] = next_index;
+        next_index += 1;
+        tarjan_stack.push(start);
+        on_stack[start] = true;
+        call_stack.push((start, 0));
+
+        while let Some((x, y_cursor)) = call_stack.last_mut() {
+            let u = *x;
+            let a_u = &a[listening[u]];
+            let mut descended = false;
+            while *y_cursor < l {
+                let v = *y_cursor;
+                *y_cursor += 1;
+                if a_u[listening[v]] <= 0.0 {
+                    continue;
+                }
+                if index[v] == usize::MAX {
+                    index[v] = next_index;
+                    lowlink[v] = next_index;
+                    next_index += 1;
+                    tarjan_stack.push(v);
+                    on_stack[v] = true;
+                    call_stack.push((v, 0));
+                    descended = true;
+                    break;
+                } else if on_stack[v] && index[v] < lowlink[u] {
+                    lowlink[u] = index[v];
+                }
+            }
+            if descended {
+                continue;
+            }
+            call_stack.pop();
+            if let Some(&(parent, _)) = call_stack.last() {
+                if lowlink[u] < lowlink[parent] {
+                    lowlink[parent] = lowlink[u];
+                }
+            }
+            if lowlink[u] == index[u] {
+                let id = comp_id;
+                comp_id += 1;
+                let mut class = Vec::new();
+                while let Some(w) = tarjan_stack.pop() {
+                    on_stack[w] = false;
+                    let orig = listening[w];
+                    comp[orig] = id;
+                    class.push(orig);
+                    if w == u {
+                        break;
                     }
+                }
+                let closed = class.iter().all(|&orig| {
+                    a[orig]
+                        .iter()
+                        .enumerate()
+                        .all(|(v, &wt)| wt == 0.0 || comp[v] == id)
+                });
+                if closed {
+                    class.sort_unstable();
+                    out.push(class);
                 }
             }
         }
     }
-    let mut seen = vec![false; l];
-    let mut out = Vec::new();
-    for x in 0..l {
-        if seen[x] {
-            continue;
-        }
-        let members: Vec<usize> = (0..l).filter(|&y| reach[x][y] && reach[y][x]).collect();
-        for &y in &members {
-            seen[y] = true;
-        }
-        let class: Vec<usize> = members.iter().map(|&y| listening[y]).collect();
-        let closed = class
-            .iter()
-            .all(|&u| (0..n).all(|v| a[u][v] == 0.0 || class.contains(&v)));
-        if closed {
-            out.push(class);
-        }
-    }
+    out.sort_unstable_by_key(|c| c[0]);
     out
 }
 
 /// The period of a strongly connected class: the gcd, over its edges
 /// `u -> v`, of `level(u) + 1 - level(v)` for breadth-first levels.
 fn period_of(a: &[Vec<f64>], class: &[usize]) -> usize {
-    fn gcd(a: usize, b: usize) -> usize {
-        if b == 0 {
-            a
-        } else {
-            gcd(b, a % b)
+    fn gcd(mut a: usize, mut b: usize) -> usize {
+        while b != 0 {
+            let r = a % b;
+            a = b;
+            b = r;
         }
+        a
+    }
+    // Any self-loop in a strongly connected class fixes period = 1 immediately.
+    if class.iter().any(|&u| a[u][u] > 0.0) {
+        return 1;
     }
     let n = a.len();
     let mut level = vec![usize::MAX; n];
@@ -217,8 +322,9 @@ fn period_of(a: &[Vec<f64>], class: &[usize]) -> usize {
     level[start] = 0;
     let mut queue = std::collections::VecDeque::from([start]);
     while let Some(u) = queue.pop_front() {
+        let a_u = &a[u];
         for &v in class {
-            if a[u][v] > 0.0 && level[v] == usize::MAX {
+            if a_u[v] > 0.0 && level[v] == usize::MAX {
                 level[v] = level[u] + 1;
                 queue.push_back(v);
             }
@@ -226,9 +332,14 @@ fn period_of(a: &[Vec<f64>], class: &[usize]) -> usize {
     }
     let mut g = 0usize;
     for &u in class {
+        let a_u = &a[u];
+        let lu = level[u] + 1;
         for &v in class {
-            if a[u][v] > 0.0 {
-                g = gcd(g, (level[u] + 1).abs_diff(level[v]));
+            if a_u[v] > 0.0 {
+                g = gcd(g, lu.abs_diff(level[v]));
+                if g == 1 {
+                    return 1;
+                }
             }
         }
     }
@@ -240,34 +351,90 @@ fn period_of(a: &[Vec<f64>], class: &[usize]) -> usize {
 /// until one is left, then read `pi` back up from it.
 fn stationary(w: &[Vec<f64>], class: &[usize]) -> Result<Vec<f64>, Unsettled> {
     let m = class.len();
-    let mut t: Vec<Vec<f64>> = class
-        .iter()
-        .map(|&i| class.iter().map(|&j| w[i][j]).collect())
-        .collect();
+    if m == 1 {
+        return Ok(vec![1.0]);
+    }
+    // Fast path for rank-1 / identical-row trust classes (e.g. calibrated
+    // rows with earned self-trust): when every row restricted to `class`
+    // matches row 0, the normalized row IS the unique stationary distribution.
+    let r0 = &w[class[0]];
+    let mut identical = true;
+    for &i in &class[1..] {
+        let ri = &w[i];
+        if !class.iter().all(|&j| ri[j] == r0[j]) {
+            identical = false;
+            break;
+        }
+    }
+    if identical {
+        let mut pi: Vec<f64> = class.iter().map(|&j| r0[j]).collect();
+        let total: f64 = pi.iter().sum();
+        if total > 0.0 {
+            for x in &mut pi {
+                *x /= total;
+            }
+            return Ok(pi);
+        }
+    }
+    let mut t = vec![0.0; m * m];
+    for (ci, &i) in class.iter().enumerate() {
+        let wi = &w[i];
+        let dst = &mut t[ci * m..(ci + 1) * m];
+        for (cj, &j) in class.iter().enumerate() {
+            dst[cj] = wi[j];
+        }
+    }
+    let mut nz: Vec<(usize, f64)> = Vec::with_capacity(m);
     for k in (1..m).rev() {
-        let out: f64 = t[k][..k].iter().sum();
+        let (head, tail) = t.split_at_mut(k * m);
+        let tail_row = &tail[..k];
+        nz.clear();
+        let mut out = 0.0;
+        for (j, &v) in tail_row.iter().enumerate() {
+            if v != 0.0 {
+                out += v;
+                nz.push((j, v));
+            }
+        }
         if out <= 0.0 {
             return Err(Unsettled::Singular(out));
         }
-        let (head, tail) = t.split_at_mut(k);
-        for row in head.iter_mut() {
-            row[k] /= out;
-            let f = row[k];
+        let sparse = nz.len() * 4 < k;
+        for i in 0..k {
+            let row = &mut head[i * m..(i + 1) * m];
+            let f = row[k] / out;
+            row[k] = f;
             if f == 0.0 {
                 continue;
             }
-            for (x, y) in row[..k].iter_mut().zip(&tail[0][..k]) {
-                *x += f * y;
+            if sparse {
+                for &(j, y) in &nz {
+                    row[j] += f * y;
+                }
+            } else {
+                for (x, &y) in row[..k].iter_mut().zip(tail_row) {
+                    *x += f * y;
+                }
             }
         }
     }
     let mut pi = vec![0.0; m];
     pi[0] = 1.0;
-    for j in 1..m {
-        pi[j] = (0..j).map(|i| pi[i] * t[i][j]).sum();
+    for i in 0..m {
+        let pii = pi[i];
+        if pii == 0.0 {
+            continue;
+        }
+        let row = &t[i * m..(i + 1) * m];
+        for j in (i + 1)..m {
+            pi[j] += pii * row[j];
+        }
     }
     let total: f64 = pi.iter().sum();
-    Ok(pi.into_iter().map(|x| x / total).collect())
+    for x in &mut pi {
+        *x /= total;
+    }
+    Ok(pi)
 }
 
 #[cfg(test)]
