@@ -1,1 +1,0 @@
-Add a Cap'n Proto wire codec, guard non-finite consensus floats, optimize the exact stationary solver and iterative Tarjan SCC paths, and add DMI peer prediction, extremized log-odds pooling, Altafini signed dynamics, and calibration metrics.
