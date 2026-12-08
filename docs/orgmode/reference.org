@@ -82,6 +82,12 @@ Options:
           [default: iterate]
           [possible values: iterate, exact, energy]
 
+      --capnp
+          Write the outcome as a binary Cap'n Proto message on stdout
+
+      --capnp-in
+          Read a Cap'n Proto SettleRequest from stdin instead of JSON flags
+
   -h, --help
           Print help (see a summary with '-h')
 #+end_src
