@@ -222,6 +222,72 @@ enum Cmd {
         #[arg(long)]
         capnp: bool,
     },
+    /// Ground-truth-free peer prediction via Determinant Mutual Information (DMI).
+    ///
+    /// Kong (STOC 2020 / JACM 2024): scores each voter by the averaged product
+    /// of disjoint-split contingency matrix determinants, flagging constant
+    /// or signal-free voters at zero.
+    PeerScore {
+        /// JSON array of items, each an array of {agent, choice}.
+        #[arg(long)]
+        items: Option<String>,
+        /// Read every issue of this tracker project that has two or more ballots.
+        #[arg(long)]
+        project: Option<String>,
+        /// Deterministic disjoint half-splits averaged per voter pair.
+        #[arg(long, default_value_t = 32)]
+        splits: usize,
+    },
+    /// Extremized log-odds probability pooling.
+    ///
+    /// Satopaa et al. (Management Science 2014/2016) / Baron et al. (2014):
+    /// aggregates probabilistic forecasts in log-odds space and extremizes by
+    /// `--alpha` to correct linear-pool underconfidence.
+    Pool {
+        /// JSON array of {agent, probs: {option: p}} or binary {agent, prob: p}.
+        #[arg(long)]
+        forecasts: String,
+        /// Optional JSON object of agent to non-negative weight.
+        #[arg(long)]
+        weights: Option<String>,
+        /// Extremization exponent (default 2.0; 1.0 is geometric pool).
+        #[arg(long, default_value_t = ljos_consensus::pool::DEFAULT_ALPHA)]
+        alpha: f64,
+    },
+    /// Altafini signed-graph opinion dynamics & Harary structural balance.
+    ///
+    /// Accepts antagonistic trust weights in [-1, 1], classifies structural
+    /// balance (bipartite camps vs frustrated cycles), and settles signed
+    /// consensus (bipartite polarization vs neutralization).
+    Signed {
+        /// Tracker issue id. Ballots come from `vissue vote ID --json` when `--ballots` is absent.
+        #[arg(long)]
+        issue: Option<String>,
+        /// JSON array of {agent, choice}.
+        #[arg(long)]
+        ballots: Option<String>,
+        /// JSON array of signed `{from, to, weight}` or `[from, to, weight]` edges.
+        #[arg(long)]
+        trust: String,
+        /// Aperiodic step size in (0, 1).
+        #[arg(long, default_value_t = 0.5)]
+        step: f64,
+        /// Maximum iterations.
+        #[arg(long, default_value_t = 500)]
+        max_iter: usize,
+        /// Convergence tolerance.
+        #[arg(long, default_value_t = 1e-9)]
+        tol: f64,
+    },
+    /// Forecast calibration diagnostics: ECE, ACE, Brier, BSS, Log Loss, Wilson 95% CI.
+    CalibrateScores {
+        /// JSON array of {agent, prob, outcome} (outcome bool or 0/1).
+        #[arg(long)]
+        records: String,
+        /// Number of bins for ECE and ACE (default 10).
+        #[arg(long, default_value_t = 10)]
+        bins: usize,
+    },
 }
 
 /// `--engine`, spelled the way clap checks it on every path.
@@ -875,6 +941,60 @@ fn run() -> Result<()> {
                 };
                 emit_outcome(&outcome, capnp)?;
             }
+        }
+        Cmd::PeerScore {
+            items,
+            project,
+            splits,
+        } => {
+            let items = load_items("peer-score", items.as_deref(), project.as_deref())?;
+            let report = ljos_consensus::dmi::dmi_peer_scores(&items, splits);
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Cmd::Pool {
+            forecasts,
+            weights,
+            alpha,
+        } => {
+            let parsed = ljos_consensus::pool::forecasts_from_json(&forecasts)
+                .map_err(|e| flag_json("--forecasts", "a JSON array of {agent, probs}", &e))?;
+            let wmap: std::collections::BTreeMap<String, f64> = match weights.as_deref() {
+                Some(raw) => serde_json::from_str(raw).map_err(|e| {
+                    flag_json(
+                        "--weights",
+                        "a JSON object of agent to weight",
+                        &e.to_string(),
+                    )
+                })?,
+                None => std::collections::BTreeMap::new(),
+            };
+            let out = ljos_consensus::pool::extremized_log_odds_pool(&parsed, &wmap, alpha);
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        Cmd::Signed {
+            issue,
+            ballots,
+            trust,
+            step,
+            max_iter,
+            tol,
+        } => {
+            let ballots = if let (Some(id), None) = (issue.as_deref(), ballots.as_deref()) {
+                issue_ballots(id)?
+            } else {
+                load_ballots(ballots.as_deref())?
+            };
+            let edges = ljos_consensus::signed::signed_trust_from_json(&trust)
+                .map_err(|e| flag_json("--trust", TRUST_SHAPE, &e))?;
+            let out = ljos_consensus::signed::settle_signed(&ballots, &edges, step, max_iter, tol);
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        Cmd::CalibrateScores { records, bins } => {
+            let parsed = ljos_consensus::calibration::records_from_json(&records).map_err(|e| {
+                flag_json("--records", "a JSON array of {agent, prob, outcome}", &e)
+            })?;
+            let report = ljos_consensus::calibration::evaluate_calibration(&parsed, bins);
+            println!("{}", serde_json::to_string_pretty(&report)?);
         }
     }
     Ok(())

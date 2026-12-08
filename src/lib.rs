@@ -1,11 +1,15 @@
 //! Discrete DeGroot / Friedkin–Johnsen. Seldon is the ODE engine
 //! (`seldon` on PATH). This crate does not link GPL Seldon.
 
+pub mod calibration;
 pub mod correlation;
+pub mod dmi;
 pub mod exact;
 pub mod median;
+pub mod pool;
 pub mod record;
 pub mod seldon;
+pub mod signed;
 pub mod wire;
 
 #[rustfmt::skip]
