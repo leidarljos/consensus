@@ -14,7 +14,7 @@
 //!   cycles exist), signed consensus converges to **neutralization** (zero
 //!   consensus across the component).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -220,36 +220,86 @@ pub fn settle_signed(
         1e-9
     };
 
-    let idx: BTreeMap<&str, usize> = agents
+    let idx: HashMap<&str, usize> = agents
         .iter()
         .enumerate()
         .map(|(i, a)| (a.as_str(), i))
         .collect();
-    let mut w = vec![vec![0.0_f64; n]; n];
+    let mut rows: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
     for (from, to, weight) in trust {
         if !weight.is_finite() || *weight == 0.0 {
             continue;
         }
         if let (Some(&i), Some(&j)) = (idx.get(from.as_str()), idx.get(to.as_str())) {
-            w[i][j] += *weight;
+            rows[i].push((j, *weight));
         }
     }
-    let row_abs: Vec<f64> = w
-        .iter()
-        .map(|row| row.iter().map(|v| v.abs()).sum::<f64>())
-        .collect();
+    // Compact CSR of nonzero coalesced entries in exact ascending neighbor order `0..n`.
+    let edge_count: usize = rows.iter().map(Vec::len).sum();
+    let mut row_ptr = Vec::with_capacity(n + 1);
+    let mut col_idx = Vec::with_capacity(edge_count);
+    let mut val = Vec::with_capacity(edge_count);
+    let mut row_abs = Vec::with_capacity(n);
+    row_ptr.push(0);
+    for mut row in rows {
+        row.sort_by_key(|&(j, _)| j);
+        let row_start = col_idx.len();
+        let mut abs_sum = 0.0_f64;
+        let mut acc_entry: Option<(usize, f64)> = None;
+        for (j, wt) in row {
+            match acc_entry {
+                Some((prev_j, acc)) if prev_j == j => {
+                    acc_entry = Some((prev_j, acc + wt));
+                }
+                Some((prev_j, acc)) => {
+                    if acc.is_finite() && acc != 0.0 {
+                        abs_sum += acc.abs();
+                        col_idx.push(prev_j);
+                        val.push(acc);
+                    }
+                    acc_entry = Some((j, wt));
+                }
+                None => {
+                    acc_entry = Some((j, wt));
+                }
+            }
+        }
+        if let Some((prev_j, acc)) = acc_entry {
+            if acc.is_finite() && acc != 0.0 {
+                abs_sum += acc.abs();
+                col_idx.push(prev_j);
+                val.push(acc);
+            }
+        }
+        if !abs_sum.is_finite() {
+            let max_w = val[row_start..]
+                .iter()
+                .map(|v| v.abs())
+                .fold(0.0_f64, f64::max);
+            if max_w.is_finite() && max_w > 0.0 {
+                abs_sum = 0.0;
+                for v in &mut val[row_start..] {
+                    *v /= max_w;
+                    abs_sum += v.abs();
+                }
+            }
+        }
+        row_abs.push(abs_sum);
+        row_ptr.push(col_idx.len());
+    }
 
     // Initial opinions: +1 on voted option, -1/(m-1) on others so zero is
     // genuine neutrality (for binary choices, +1 on chosen and -1 on other).
     let neg_init = if m > 1 { -1.0 / (m - 1) as f64 } else { 0.0 };
-    let mut x = vec![vec![neg_init; m]; n];
+    let mut cur = vec![neg_init; n * m];
     for b in ballots {
         if let (Some(&i), Ok(k)) = (idx.get(b.agent.as_str()), options.binary_search(&b.choice)) {
-            x[i][k] = 1.0;
+            cur[i * m + k] = 1.0;
         }
     }
 
-    let mut nxt = vec![vec![0.0_f64; m]; n];
+    let mut next = vec![0.0_f64; n * m];
+    let one_minus_step = 1.0 - step;
     let mut rounds = 0usize;
     let mut converged = false;
     let mut residual = 0.0_f64;
@@ -257,25 +307,30 @@ pub fn settle_signed(
     for r in 1..=max_iter.max(1) {
         let mut max_diff = 0.0_f64;
         for i in 0..n {
+            let row_off = i * m;
+            let prev = &cur[row_off..row_off + m];
+            let dst_row = &mut next[row_off..row_off + m];
             let norm = row_abs[i];
-            if norm <= 0.0 {
-                nxt[i].copy_from_slice(&x[i]);
+            if !norm.is_finite() || norm <= 0.0 {
+                dst_row.copy_from_slice(prev);
                 continue;
             }
-            for k in 0..m {
-                let mut agg = 0.0_f64;
-                for (j, xj) in x.iter().enumerate().take(n) {
-                    let wij = w[i][j];
-                    if wij != 0.0 {
-                        agg += wij * xj[k];
-                    }
+            dst_row.fill(0.0);
+            let start = row_ptr[i];
+            let end = row_ptr[i + 1];
+            for (&j, &wij) in col_idx[start..end].iter().zip(&val[start..end]) {
+                let x_j = &cur[j * m..(j + 1) * m];
+                for (agg, &v) in dst_row.iter_mut().zip(x_j) {
+                    *agg += wij * v;
                 }
-                let val = (1.0 - step) * x[i][k] + step * (agg / norm);
-                max_diff = max_diff.max((val - x[i][k]).abs());
-                nxt[i][k] = val;
+            }
+            for (cell, &old) in dst_row.iter_mut().zip(prev) {
+                let updated = one_minus_step * old + step * (*cell / norm);
+                max_diff = max_diff.max((updated - old).abs());
+                *cell = updated;
             }
         }
-        std::mem::swap(&mut x, &mut nxt);
+        std::mem::swap(&mut cur, &mut next);
         rounds = r;
         residual = max_diff;
         if max_diff < tol {
@@ -284,11 +339,7 @@ pub fn settle_signed(
         }
     }
 
-    let max_abs = x
-        .iter()
-        .flat_map(|row| row.iter())
-        .map(|v| v.abs())
-        .fold(0.0_f64, f64::max);
+    let max_abs = cur.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
 
     let regime = if !converged {
         "unconverged"
@@ -301,7 +352,11 @@ pub fn settle_signed(
     }
     .to_string();
 
-    let opinions = agents.iter().cloned().zip(x).collect();
+    let opinions = agents
+        .iter()
+        .cloned()
+        .zip(cur.chunks_exact(m).map(<[f64]>::to_vec))
+        .collect();
 
     SignedOutcome {
         options,
@@ -397,6 +452,52 @@ mod tests {
             for &v in vec {
                 assert!(v.abs() < 1e-5, "expected neutralization, got {v}");
             }
+        }
+    }
+
+    #[test]
+    fn signed_ignores_non_finite_and_coalesces_duplicate_edges() {
+        let ballots = vec![
+            Ballot {
+                agent: "a".into(),
+                choice: "x".into(),
+            },
+            Ballot {
+                agent: "b".into(),
+                choice: "y".into(),
+            },
+            Ballot {
+                agent: "c".into(),
+                choice: "y".into(),
+            },
+        ];
+        let trust = vec![
+            ("a".into(), "b".into(), f64::NAN),
+            ("a".into(), "b".into(), f64::INFINITY),
+            ("a".into(), "b".into(), 0.4),
+            ("a".into(), "b".into(), 0.6),
+            ("b".into(), "a".into(), 1.0),
+            ("c".into(), "a".into(), 1.0),
+            ("c".into(), "a".into(), -1.0),
+        ];
+        let out = settle_signed(&ballots, &trust, 0.5, 500, 1e-9);
+        assert!(out.converged, "{out:?}");
+        for vec in out.opinions.values() {
+            assert!(vec.iter().all(|v| v.is_finite()), "{out:?}");
+        }
+        assert!((out.opinions["c"][0] + 1.0).abs() < 1e-12, "{out:?}");
+        assert!((out.opinions["c"][1] - 1.0).abs() < 1e-12, "{out:?}");
+
+        let huge_trust = vec![
+            ("a".into(), "b".into(), 1e308),
+            ("a".into(), "c".into(), 1e308),
+            ("b".into(), "a".into(), 1.0),
+            ("c".into(), "a".into(), 1.0),
+        ];
+        let huge = settle_signed(&ballots, &huge_trust, 0.5, 500, 1e-9);
+        assert!(huge.converged, "{huge:?}");
+        for vec in huge.opinions.values() {
+            assert!(vec.iter().all(|v| v.is_finite()), "{huge:?}");
         }
     }
 }

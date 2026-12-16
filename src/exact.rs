@@ -39,6 +39,22 @@ pub enum Unsettled {
 /// A periodic DeGroot class, or a numerically singular system.
 pub fn fixed_point(w: &[Vec<f64>], s: &[f64]) -> Result<Vec<Vec<f64>>, Unsettled> {
     let n = w.len();
+    if s.len() != n {
+        return Err(Unsettled::Singular(0.0));
+    }
+    for (row, &si) in w.iter().zip(s) {
+        if row.len() != n {
+            return Err(Unsettled::Singular(0.0));
+        }
+        if !si.is_finite() || !(0.0..=1.0).contains(&si) {
+            return Err(Unsettled::Singular(si));
+        }
+        for &wt in row {
+            if !wt.is_finite() || wt < 0.0 {
+                return Err(Unsettled::Singular(wt));
+            }
+        }
+    }
     let a: Vec<Vec<f64>> = (0..n)
         .map(|i| w[i].iter().map(|x| s[i] * x).collect())
         .collect();
@@ -115,7 +131,7 @@ pub fn fixed_point(w: &[Vec<f64>], s: &[f64]) -> Result<Vec<Vec<f64>>, Unsettled
             }
         }
         out[r] = out_r;
-        if out_r <= 0.0 {
+        if !out_r.is_finite() || out_r <= 0.0 {
             return Err(Unsettled::Singular(out_r));
         }
         let sparse_to = nz_to.len() * 4 < rem_to;
@@ -129,6 +145,9 @@ pub fn fixed_point(w: &[Vec<f64>], s: &[f64]) -> Result<Vec<Vec<f64>>, Unsettled
             let f = to_i[r] / out_r;
             if f == 0.0 {
                 continue;
+            }
+            if !f.is_finite() {
+                return Err(Unsettled::Singular(out_r));
             }
             if sparse_to {
                 for &(c, y) in &nz_to {
@@ -166,6 +185,9 @@ pub fn fixed_point(w: &[Vec<f64>], s: &[f64]) -> Result<Vec<Vec<f64>>, Unsettled
         let inv_out = out[r];
         for x in &mut row {
             *x /= inv_out;
+            if !x.is_finite() {
+                return Err(Unsettled::Singular(inv_out));
+            }
         }
         p[rest[r]] = row;
     }
@@ -199,7 +221,7 @@ pub fn social_power(p: &[Vec<f64>]) -> Vec<f64> {
 #[must_use]
 pub fn effective_voters(c: &[f64]) -> f64 {
     let s: f64 = c.iter().map(|x| x * x).sum();
-    if s > 0.0 {
+    if s.is_finite() && s > 0.0 {
         1.0 / s
     } else {
         0.0
@@ -246,7 +268,8 @@ fn closed_listening_classes(a: &[Vec<f64>], s: &[f64]) -> Vec<Vec<usize>> {
             while *y_cursor < l {
                 let v = *y_cursor;
                 *y_cursor += 1;
-                if a_u[listening[v]] <= 0.0 {
+                let w_uv = a_u[listening[v]];
+                if !w_uv.is_finite() || w_uv <= 0.0 {
                     continue;
                 }
                 if index[v] == usize::MAX {
@@ -369,7 +392,7 @@ fn stationary(w: &[Vec<f64>], class: &[usize]) -> Result<Vec<f64>, Unsettled> {
     if identical {
         let mut pi: Vec<f64> = class.iter().map(|&j| r0[j]).collect();
         let total: f64 = pi.iter().sum();
-        if total > 0.0 {
+        if total.is_finite() && total > 0.0 {
             for x in &mut pi {
                 *x /= total;
             }
@@ -396,13 +419,16 @@ fn stationary(w: &[Vec<f64>], class: &[usize]) -> Result<Vec<f64>, Unsettled> {
                 nz.push((j, v));
             }
         }
-        if out <= 0.0 {
+        if !out.is_finite() || out <= 0.0 {
             return Err(Unsettled::Singular(out));
         }
         let sparse = nz.len() * 4 < k;
         for i in 0..k {
             let row = &mut head[i * m..(i + 1) * m];
             let f = row[k] / out;
+            if !f.is_finite() {
+                return Err(Unsettled::Singular(out));
+            }
             row[k] = f;
             if f == 0.0 {
                 continue;
@@ -431,6 +457,9 @@ fn stationary(w: &[Vec<f64>], class: &[usize]) -> Result<Vec<f64>, Unsettled> {
         }
     }
     let total: f64 = pi.iter().sum();
+    if !total.is_finite() || total <= 0.0 {
+        return Err(Unsettled::Singular(total));
+    }
     for x in &mut pi {
         *x /= total;
     }
@@ -608,5 +637,37 @@ mod tests {
         let even = vec![vec![1.0 / 3.0; 3]; 3];
         let c = social_power(&fixed_point(&even, &[1.0, 1.0, 1.0]).unwrap());
         assert!((effective_voters(&c) - 3.0).abs() < 1e-9, "{c:?}");
+    }
+
+    #[test]
+    fn non_finite_or_negative_weights_are_rejected() {
+        let w_nan = vec![vec![0.5, f64::NAN], vec![0.5, 0.5]];
+        assert!(matches!(
+            fixed_point(&w_nan, &[0.5, 0.5]),
+            Err(Unsettled::Singular(_))
+        ));
+        let w_inf = vec![vec![0.5, f64::INFINITY], vec![0.5, 0.5]];
+        assert!(matches!(
+            fixed_point(&w_inf, &[0.5, 0.5]),
+            Err(Unsettled::Singular(_))
+        ));
+        let w_neg = vec![vec![0.5, -0.1], vec![0.5, 0.5]];
+        assert!(matches!(
+            fixed_point(&w_neg, &[0.5, 0.5]),
+            Err(Unsettled::Singular(_))
+        ));
+        let w_ok = vec![vec![0.5, 0.5], vec![0.5, 0.5]];
+        assert!(matches!(
+            fixed_point(&w_ok, &[f64::NAN, 0.5]),
+            Err(Unsettled::Singular(_))
+        ));
+        assert!(matches!(
+            fixed_point(&w_ok, &[0.5, 1.5]),
+            Err(Unsettled::Singular(_))
+        ));
+        assert!(matches!(
+            fixed_point(&w_ok, &[0.5]),
+            Err(Unsettled::Singular(_))
+        ));
     }
 }
