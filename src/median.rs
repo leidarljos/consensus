@@ -7,6 +7,8 @@
 //! The mean does. Minsker (doi:10.3150/14-BEJ645) gives the breakdown
 //! point as one half.
 
+use std::collections::HashMap;
+
 use crate::{margin_of, roster, Ballot, Outcome};
 
 fn identical(a: &[f64], b: &[f64]) -> bool {
@@ -75,26 +77,28 @@ fn mean(points: &[Vec<f64>]) -> Vec<f64> {
 }
 
 /// Move off a data point that is not the median, toward the mean of the rest.
-fn nudge(points: &[Vec<f64>], at: usize) -> Vec<f64> {
+fn nudge_into(points: &[Vec<f64>], at: usize, out: &mut [f64]) {
     let p = &points[at];
-    let mut acc = vec![0.0; p.len()];
+    out.fill(0.0);
     let mut n = 0.0;
     for (j, q) in points.iter().enumerate() {
         if j == at || identical(q, p) {
             continue;
         }
-        for (a, x) in acc.iter_mut().zip(q) {
+        for (a, x) in out.iter_mut().zip(q) {
             *a += x;
         }
         n += 1.0;
     }
     if n == 0.0 {
-        return p.clone();
+        for (slot, &pk) in out.iter_mut().zip(p) {
+            *slot = pk;
+        }
+        return;
     }
-    p.iter()
-        .zip(&acc)
-        .map(|(pk, s)| 0.5 * pk + 0.5 * s / n)
-        .collect()
+    for (slot, &pk) in out.iter_mut().zip(p) {
+        *slot = 0.5 * pk + 0.5 * *slot / n;
+    }
 }
 
 /// The geometric median of `points`, Weiszfeld's iteration from their mean.
@@ -121,43 +125,46 @@ pub fn geometric_median(
         1e-12
     };
     let mut y = mean(points);
+    let mut next = vec![0.0; y.len()];
     let mut last = f64::INFINITY;
     let mut used = 0;
     for r in 1..=max_iter.max(1) {
         used = r;
-        if let Some((i, _)) = points
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (i, dist(p, &y)))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-        {
-            if dist(&points[i], &y) <= tol {
+        let mut nearest: Option<(usize, f64)> = None;
+        next.fill(0.0);
+        let mut den = 0.0;
+        for (i, p) in points.iter().enumerate() {
+            let d = dist(p, &y);
+            if nearest.is_none_or(|(_, best)| d.total_cmp(&best).is_lt()) {
+                nearest = Some((i, d));
+            }
+            if d > tol || d.is_nan() {
+                let w = 1.0 / d;
+                den += w;
+                for (slot, x) in next.iter_mut().zip(p) {
+                    *slot += w * x;
+                }
+            }
+        }
+        if let Some((i, d)) = nearest {
+            if d <= tol {
                 if is_minimizer(points, i) {
                     return (points[i].clone(), r, 0.0, true);
                 }
-                let nudged = nudge(points, i);
-                last = dist(&nudged, &y);
-                y = nudged;
+                nudge_into(points, i, &mut next);
+                last = dist(&next, &y);
+                std::mem::swap(&mut y, &mut next);
                 continue;
-            }
-        }
-        let dim = y.len();
-        let mut num = vec![0.0; dim];
-        let mut den = 0.0;
-        for p in points {
-            let d = dist(p, &y);
-            let w = 1.0 / d;
-            den += w;
-            for (slot, x) in num.iter_mut().zip(p) {
-                *slot += w * x;
             }
         }
         if den == 0.0 || !den.is_finite() {
             break;
         }
-        let next: Vec<f64> = num.iter().map(|x| x / den).collect();
+        for slot in &mut next {
+            *slot /= den;
+        }
         last = dist(&next, &y);
-        y = next;
+        std::mem::swap(&mut y, &mut next);
         if last <= tol {
             return (y, r, last, true);
         }
@@ -166,12 +173,20 @@ pub fn geometric_median(
 }
 
 fn one_hots(agents: &[String], options: &[String], ballots: &[Ballot]) -> Vec<Vec<f64>> {
+    let mut agent_idx: HashMap<&str, usize> = HashMap::with_capacity(agents.len());
+    for (i, a) in agents.iter().enumerate() {
+        agent_idx.entry(a.as_str()).or_insert(i);
+    }
+    let mut option_idx: HashMap<&str, usize> = HashMap::with_capacity(options.len());
+    for (k, o) in options.iter().enumerate() {
+        option_idx.entry(o.as_str()).or_insert(k);
+    }
     let mut x0 = vec![vec![0.0; options.len()]; agents.len()];
     for b in ballots {
-        let Some(i) = agents.iter().position(|a| a == &b.agent) else {
+        let Some(&i) = agent_idx.get(b.agent.as_str()) else {
             continue;
         };
-        let Some(k) = options.iter().position(|o| o == &b.choice) else {
+        let Some(&k) = option_idx.get(b.choice.as_str()) else {
             continue;
         };
         x0[i][k] += 1.0;
@@ -182,7 +197,7 @@ fn one_hots(agents: &[String], options: &[String], ballots: &[Ballot]) -> Vec<Ve
             for x in row.iter_mut() {
                 *x /= s;
             }
-        } else if s == 0.0 {
+        } else if s == 0.0 && !options.is_empty() {
             let share = 1.0 / options.len() as f64;
             row.fill(share);
         }
@@ -302,5 +317,20 @@ mod tests {
         let empty = settle_geometric_median(&[], 20, 1e-9);
         assert_eq!(empty.engine, "empty");
         assert!(empty.shares.is_empty());
+    }
+
+    #[test]
+    fn weiszfeld_converges_on_general_points() {
+        let triangle = vec![vec![0.0, 0.0], vec![1.0, 0.0], vec![0.0, 2.0]];
+        let (med, rounds, _, converged) = geometric_median(&triangle, 1e-10, 200);
+        assert!(converged && rounds > 1, "rounds={rounds}, med={med:?}");
+        let mut grad = [0.0_f64; 2];
+        for p in &triangle {
+            let d = dist(p, &med);
+            grad[0] += (p[0] - med[0]) / d;
+            grad[1] += (p[1] - med[1]) / d;
+        }
+        let gnorm = (grad[0] * grad[0] + grad[1] * grad[1]).sqrt();
+        assert!(gnorm < 1e-7, "med={med:?}, gnorm={gnorm}");
     }
 }

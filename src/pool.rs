@@ -76,20 +76,20 @@ pub fn extremized_log_odds_pool(
             .copied()
             .filter(|v| v.is_finite() && *v >= 0.0)
             .sum();
-        if total <= 0.0 {
+        if !total.is_finite() || total <= 0.0 {
             continue;
         }
-        for (k, &v) in &f.probs {
-            if v.is_finite() && v >= 0.0 {
-                opt_set.insert(k.clone());
-            }
-        }
-        let w = weights
-            .get(&f.agent)
-            .copied()
-            .filter(|w| w.is_finite() && *w >= 0.0)
-            .unwrap_or(1.0);
+        let w = match weights.get(&f.agent) {
+            Some(&w) if w.is_finite() && w >= 0.0 => w,
+            Some(_) => 0.0,
+            None => 1.0,
+        };
         if w > 0.0 {
+            for (k, &v) in &f.probs {
+                if v.is_finite() && v >= 0.0 {
+                    opt_set.insert(k.clone());
+                }
+            }
             kept.push((f, w));
         }
     }
@@ -109,13 +109,23 @@ pub fn extremized_log_odds_pool(
         };
     }
 
-    let w_sum: f64 = kept.iter().map(|(_, w)| *w).sum();
+    let norm_w: Vec<f64> = {
+        let w_sum: f64 = kept.iter().map(|(_, w)| *w).sum();
+        if w_sum.is_finite() {
+            kept.iter().map(|(_, w)| *w / w_sum).collect()
+        } else {
+            let max_w = kept.iter().map(|(_, w)| *w).fold(0.0_f64, f64::max);
+            let scaled_sum: f64 = kept.iter().map(|(_, w)| *w / max_w).sum();
+            kept.iter()
+                .map(|(_, w)| (*w / max_w) / scaled_sum)
+                .collect()
+        }
+    };
     let mut norm_weights = BTreeMap::new();
     let mut linear_vec = vec![0.0_f64; options.len()];
     let mut log_vec = vec![0.0_f64; options.len()];
 
-    for (f, raw_w) in &kept {
-        let w = raw_w / w_sum;
+    for ((f, _), w) in kept.iter().zip(norm_w) {
         *norm_weights.entry(f.agent.clone()).or_insert(0.0) += w;
         let row_sum: f64 = options
             .iter()
@@ -284,5 +294,20 @@ mod tests {
         assert_eq!(out.leader.as_deref(), Some("a"));
         let sum: f64 = out.pooled.values().sum();
         assert!((sum - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn non_finite_and_huge_weights_stay_finite() {
+        let forecasts = vec![mk_bin("a", 0.7), mk_bin("b", 0.6), mk_bin("c", 0.2)];
+        let mut weights = BTreeMap::new();
+        weights.insert("a".into(), 1e308);
+        weights.insert("b".into(), 1e308);
+        weights.insert("c".into(), f64::NAN);
+        let out = extremized_log_odds_pool(&forecasts, &weights, 2.0);
+        assert_eq!(out.forecasters, 2);
+        assert!(!out.weights.contains_key("c"));
+        assert!(out.pooled.values().all(|v| v.is_finite()));
+        let sum: f64 = out.pooled.values().sum();
+        assert!((sum - 1.0).abs() < 1e-12, "{out:?}");
     }
 }

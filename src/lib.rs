@@ -1260,21 +1260,47 @@ struct Setup {
     x0: Vec<Vec<f64>>,
 }
 
+fn sanitize_pull(raw: Option<f64>, fallback: f64) -> f64 {
+    let fallback = if fallback.is_finite() { fallback } else { 1.0 };
+    raw.filter(|v| v.is_finite())
+        .unwrap_or(fallback)
+        .clamp(0.0, 1.0)
+}
+
+fn sanitize_stochastic_rows(w: &mut [Vec<f64>]) {
+    let n = w.len();
+    if n == 0 {
+        return;
+    }
+    let uniform = 1.0 / n as f64;
+    for row in w {
+        let sum: f64 = row.iter().sum();
+        if !sum.is_finite() || sum <= 0.0 || row.iter().any(|v| !v.is_finite() || *v < 0.0) {
+            row.fill(uniform);
+        }
+    }
+}
+
 fn setup(ballots: &[Ballot], trust: &[(String, String, f64)], opts: &Opts) -> Option<Setup> {
     let (agents, options) = roster(ballots);
     if agents.is_empty() || options.is_empty() {
         return None;
     }
-    let w = influence_matrix_with(&agents, trust, opts.self_trust, &opts.discount);
+    let mut w = if opts.discount.values().any(|v| !v.is_finite()) {
+        let clean: std::collections::BTreeMap<String, f64> = opts
+            .discount
+            .iter()
+            .filter(|(_, v)| v.is_finite())
+            .map(|(k, &v)| (k.clone(), v))
+            .collect();
+        influence_matrix_with(&agents, trust, opts.self_trust, &clean)
+    } else {
+        influence_matrix_with(&agents, trust, opts.self_trust, &opts.discount)
+    };
+    sanitize_stochastic_rows(&mut w);
     let pull: Vec<f64> = agents
         .iter()
-        .map(|a| {
-            opts.anchors
-                .get(a)
-                .copied()
-                .unwrap_or(opts.susceptibility)
-                .clamp(0.0, 1.0)
-        })
+        .map(|a| sanitize_pull(opts.anchors.get(a).copied(), opts.susceptibility))
         .collect();
     let x0 = opening(&agents, &options, ballots);
     Some(Setup {
@@ -1314,10 +1340,29 @@ fn apply(p: &[Vec<f64>], x0: &[Vec<f64>]) -> Vec<Vec<f64>> {
         .collect()
 }
 
-fn max_gap(a: &[Vec<f64>], b: &[Vec<f64>]) -> f64 {
+/// `p x0` in flat row-major layout (`n * m`).
+fn apply_flat(p: &[Vec<f64>], x0_flat: &[f64], m: usize) -> Vec<f64> {
+    let n = p.len();
+    let mut out = vec![0.0_f64; n * m];
+    for (i, row) in p.iter().enumerate() {
+        let dst_row = &mut out[i * m..(i + 1) * m];
+        for (j, &pij) in row.iter().enumerate() {
+            if pij == 0.0 {
+                continue;
+            }
+            let xj = &x0_flat[j * m..(j + 1) * m];
+            for (dst, &v) in dst_row.iter_mut().zip(xj) {
+                *dst += pij * v;
+            }
+        }
+    }
+    out
+}
+
+fn max_gap_flat(a: &[f64], b: &[f64]) -> f64 {
     a.iter()
         .zip(b)
-        .flat_map(|(r, s)| r.iter().zip(s).map(|(p, q)| (p - q).abs()))
+        .map(|(p, q)| (p - q).abs())
         .fold(0.0_f64, f64::max)
 }
 
@@ -1395,49 +1440,74 @@ pub fn settle_with(ballots: &[Ballot], trust: &[(String, String, f64)], opts: &O
     let Some(setup) = setup(ballots, trust, opts) else {
         return empty(roster(ballots).1);
     };
+    let p = exact::fixed_point(&setup.w, &setup.pull).ok();
+    settle_iterate_with(setup, p, opts)
+}
+
+fn settle_iterate_with(setup: Setup, p: Option<Vec<Vec<f64>>>, opts: &Opts) -> Outcome {
     let (n, m) = (setup.agents.len(), setup.options.len());
     let q = setup.pull.iter().copied().fold(0.0_f64, f64::max);
-    let p = exact::fixed_point(&setup.w, &setup.pull).ok();
+
+    // Compact CSR representation of nonzero entries in `setup.w`, preserving
+    // exact ascending `0..n` neighbor summation order.
+    let mut row_ptr = Vec::with_capacity(n + 1);
+    let mut col_idx = Vec::with_capacity(n);
+    let mut val = Vec::with_capacity(n);
+    row_ptr.push(0);
+    for row in &setup.w {
+        for (j, &wij) in row.iter().enumerate() {
+            if wij != 0.0 {
+                col_idx.push(j);
+                val.push(wij);
+            }
+        }
+        row_ptr.push(col_idx.len());
+    }
+
+    // Flat contiguous `n * m` ping-pong buffers hoisted outside the loop.
+    let mut x0_flat = Vec::with_capacity(n * m);
+    for row in &setup.x0 {
+        x0_flat.extend_from_slice(row);
+    }
     let mut target = if q >= 1.0 {
-        p.as_ref().map(|p| apply(p, &setup.x0))
+        p.as_ref().map(|p| apply_flat(p, &x0_flat, m))
     } else {
         None
     };
-    let mut x = setup.x0.clone();
-    let mut nxt = vec![vec![0.0; m]; n];
+    let mut cur = x0_flat.clone();
+    let mut next = vec![0.0_f64; n * m];
     let mut rounds = 0;
     let mut settled = false;
     let mut residual = f64::INFINITY;
     for r in 1..=opts.max_iter {
         let mut step = 0.0_f64;
-        for ((((row, prev), w_i), x0_i), &s_i) in nxt
-            .iter_mut()
-            .zip(&x)
-            .zip(&setup.w)
-            .zip(&setup.x0)
-            .zip(&setup.pull)
-        {
+        for i in 0..n {
+            let row_off = i * m;
+            let row = &mut next[row_off..row_off + m];
             row.fill(0.0);
-            for (&wij, x_j) in w_i.iter().zip(&x) {
-                if wij == 0.0 {
-                    continue;
-                }
+            let start = row_ptr[i];
+            let end = row_ptr[i + 1];
+            for (&j, &wij) in col_idx[start..end].iter().zip(&val[start..end]) {
+                let x_j = &cur[j * m..(j + 1) * m];
                 for (dst, &v) in row.iter_mut().zip(x_j) {
                     *dst += wij * v;
                 }
             }
+            let s_i = setup.pull[i];
             let one_minus_s = 1.0 - s_i;
+            let x0_i = &x0_flat[row_off..row_off + m];
+            let prev = &cur[row_off..row_off + m];
             for ((cell, &x0k), &prevk) in row.iter_mut().zip(x0_i).zip(prev) {
                 *cell = one_minus_s * x0k + s_i * *cell;
                 step = step.max((*cell - prevk).abs());
             }
         }
-        std::mem::swap(&mut x, &mut nxt);
+        std::mem::swap(&mut cur, &mut next);
         rounds = r;
         residual = if q < 1.0 {
             (q * step + gamma(n + 2)) / (1.0 - q)
         } else if let Some(t) = &target {
-            max_gap(&x, t)
+            max_gap_flat(&cur, t)
         } else {
             step
         };
@@ -1451,16 +1521,17 @@ pub fn settle_with(ballots: &[Ballot], trust: &[(String, String, f64)], opts: &O
     // instead.
     if !settled {
         if target.is_none() {
-            target = p.as_ref().map(|p| apply(p, &setup.x0));
+            target = p.as_ref().map(|p| apply_flat(p, &x0_flat, m));
         }
         if let Some(t) = &target {
-            let measured = max_gap(&x, t);
+            let measured = max_gap_flat(&cur, t);
             if measured < residual {
                 residual = measured;
                 settled = measured < opts.tol;
             }
         }
     }
+    let x: Vec<Vec<f64>> = cur.chunks_exact(m).map(<[f64]>::to_vec).collect();
     let mut out = outcome_of(
         setup,
         &x,
@@ -1502,7 +1573,7 @@ pub fn settle_exact(ballots: &[Ballot], trust: &[(String, String, f64)], opts: &
         return empty(roster(ballots).1);
     };
     let Ok(p) = exact::fixed_point(&setup.w, &setup.pull) else {
-        let mut out = settle_with(ballots, trust, opts);
+        let mut out = settle_iterate_with(setup, None, opts);
         out.settled = false;
         out.converged = false;
         return out;
@@ -1549,13 +1620,7 @@ pub fn fj_contraction_bound(
 ) -> f64 {
     agents
         .iter()
-        .map(|a| {
-            anchors
-                .get(a)
-                .copied()
-                .unwrap_or(susceptibility)
-                .clamp(0.0, 1.0)
-        })
+        .map(|a| sanitize_pull(anchors.get(a).copied(), susceptibility))
         .fold(0.0_f64, f64::max)
 }
 
@@ -1627,16 +1692,11 @@ pub fn settle_energy(
             ..Outcome::default()
         };
     }
-    let w = influence_matrix(&agents, trust, self_weight);
+    let mut w = influence_matrix(&agents, trust, self_weight);
+    sanitize_stochastic_rows(&mut w);
     let pull: Vec<f64> = agents
         .iter()
-        .map(|a| {
-            anchors
-                .get(a)
-                .copied()
-                .unwrap_or(susceptibility)
-                .clamp(0.0, 1.0)
-        })
+        .map(|a| sanitize_pull(anchors.get(a).copied(), susceptibility))
         .collect();
     let x0 = opening(&agents, &options, ballots);
     if pull.iter().all(|s| *s >= 1.0) {
@@ -1869,16 +1929,12 @@ pub fn settle_energy(
         Ok(r) => (r.coords, r.steps),
         Err(_) => (z, 0),
     };
-    let residual = energy
-        .energy_gradient(coords.view())
-        .1
-        .iter()
-        .fold(0.0_f64, |m, g| m.max(g.abs()));
+    let (value, grad) = energy.energy_gradient(coords.view());
+    let residual = grad.iter().fold(0.0_f64, |m, g| m.max(g.abs()));
     // Settled at the tolerance asked, or at the floor floating point sets:
     // once the decrease a step could buy, of the order of the squared
     // gradient, is below the energy's own rounding, no line search can
     // accept a step, and the point is as settled as the arithmetic allows.
-    let value = energy.energy_gradient(coords.view()).0;
     let floor = (f64::EPSILON * (1.0 + value.abs())).sqrt();
     let settled = residual <= bar.max(floor);
     let x = energy.opinions(coords.view());
@@ -3133,6 +3189,74 @@ mod tests {
         assert!(share("herdr") > share("erlang-plugin"), "{out:?}");
         assert!(share("erlang-plugin") > share("go-rewrite"), "{out:?}");
         assert!(out.polarization > 0.0, "{}", out.polarization);
+    }
+
+    #[test]
+    fn settle_exact_periodic_fallback_and_non_finite_opts_stay_finite() {
+        let ballots = vec![ballot("a", "x"), ballot("b", "y")];
+        let cycle = vec![
+            ("a".to_string(), "b".to_string(), 1.0),
+            ("b".to_string(), "a".to_string(), 1.0),
+        ];
+        let opts = Opts {
+            self_trust: SelfTrust::Constant(0.0),
+            susceptibility: 1.0,
+            max_iter: 10,
+            ..Opts::default()
+        };
+        let ex = settle_exact(&ballots, &cycle, &opts);
+        let it = settle_with(&ballots, &cycle, &opts);
+        assert!(!ex.settled && !ex.converged, "{ex:?}");
+        assert_eq!(ex.engine, "degroot-fj");
+        assert_eq!(ex.shares, it.shares);
+
+        let bad_trust = vec![
+            ("a".to_string(), "b".to_string(), f64::NAN),
+            ("b".to_string(), "a".to_string(), f64::INFINITY),
+        ];
+        let mut anchors = BTreeMap::new();
+        anchors.insert("a".to_string(), f64::NAN);
+        let mut discount = BTreeMap::new();
+        discount.insert("b".to_string(), f64::INFINITY);
+        let bad_opts = Opts {
+            self_trust: SelfTrust::Constant(f64::NAN),
+            susceptibility: f64::NAN,
+            anchors,
+            discount,
+            ..Opts::default()
+        };
+        let out_it = settle_with(&ballots, &bad_trust, &bad_opts);
+        let out_ex = settle_exact(&ballots, &bad_trust, &bad_opts);
+        for out in [&out_it, &out_ex] {
+            assert!(
+                out.shares
+                    .iter()
+                    .all(|s| s.is_finite() && (0.0..=1.0).contains(s)),
+                "{out:?}"
+            );
+            assert!(out.residual.is_finite(), "{out:?}");
+        }
+
+        let three = vec![ballot("a", "x"), ballot("b", "y"), ballot("c", "y")];
+        let huge_trust = vec![
+            ("a".to_string(), "b".to_string(), 1e308),
+            ("a".to_string(), "c".to_string(), 1e308),
+        ];
+        for out in [
+            settle_with(&three, &huge_trust, &Opts::default()),
+            settle_exact(&three, &huge_trust, &Opts::default()),
+        ] {
+            assert!(
+                out.shares
+                    .iter()
+                    .all(|s| s.is_finite() && (0.0..=1.0).contains(s)),
+                "{out:?}"
+            );
+            assert!(
+                (out.shares.iter().sum::<f64>() - 1.0).abs() < 1e-12,
+                "{out:?}"
+            );
+        }
     }
 }
 
