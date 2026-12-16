@@ -4,6 +4,16 @@ Versions follow semver at 0.x: a minor bump is a feature, a patch is a fix.
 
 <!-- towncrier release notes start -->
 
+## 0.11.1 (2026-12-16)
+
+### Fixes
+
+- Avoid duplicate O(n^3) `exact::fixed_point` solves when `settle_exact` falls back to iteration.
+- Use compact CSR adjacency and flat ping-pong buffers in `settle_with` and `settle_signed` inner loops.
+- Eliminate per-iteration allocations in `geometric_median` and use hash lookup for large option sets in `one_hots`.
+- Reject non-finite trust and influence weights and bound `vissue vote` and `seldon` subprocess execution with timeouts.
+
+
 ## 0.11.0 (2026-12-08)
 
 ### Features

@@ -2,7 +2,8 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
@@ -968,6 +969,9 @@ fn run() -> Result<()> {
                 })?,
                 None => std::collections::BTreeMap::new(),
             };
+            if let Some((a, w)) = wmap.iter().find(|(_, w)| !w.is_finite() || **w < 0.0) {
+                bail!("--weights: {a} must be finite and not negative, got {w}");
+            }
             let out = ljos_consensus::pool::extremized_log_odds_pool(&parsed, &wmap, alpha);
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
@@ -1173,6 +1177,105 @@ const EXIT_VISSUE_DATA: u8 = 65;
 /// `sysexits` gives this code to an empty "No message" input.
 const EXIT_VISSUE_EMPTY: u8 = 66;
 
+/// Default wall-clock limit for external `vissue` and `seldon` subprocesses.
+const DEFAULT_SUBPROCESS_TIMEOUT_SECS: u64 = 30;
+/// Optional override (seconds, positive finite float) for external subprocess calls.
+const SUBPROCESS_TIMEOUT_ENV: &str = "LJOS_CONSENSUS_SUBPROCESS_TIMEOUT_SECS";
+
+fn subprocess_timeout() -> Duration {
+    std::env::var(SUBPROCESS_TIMEOUT_ENV)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<f64>().ok())
+        .filter(|secs| secs.is_finite() && *secs > 0.0)
+        .map(|secs| Duration::from_secs_f64(secs.min(86_400.0)))
+        .unwrap_or_else(|| Duration::from_secs(DEFAULT_SUBPROCESS_TIMEOUT_SECS))
+}
+
+fn format_timeout(timeout: Duration) -> String {
+    if timeout.subsec_nanos() == 0 {
+        format!("{}s", timeout.as_secs())
+    } else {
+        format!("{:.3}s", timeout.as_secs_f64())
+    }
+}
+
+#[derive(Debug)]
+enum SubprocessError {
+    Spawn(std::io::Error),
+    Wait(std::io::Error),
+    TimedOut(Duration),
+}
+
+/// Run an external command with piped stdout/stderr drained by background
+/// threads and a bounded `try_wait` loop using exponential backoff
+/// (`1ms -> 2ms -> 4ms -> 8ms -> 20ms`). Kills and reaps the child on timeout.
+fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+) -> Result<Output, SubprocessError> {
+    const BACKOFF_MS: [u64; 5] = [1, 2, 4, 8, 20];
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(SubprocessError::Spawn)?;
+
+    let stdout_handle = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let mut backoff_idx = 0usize;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(SubprocessError::TimedOut(timeout));
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                let sleep_dur = Duration::from_millis(BACKOFF_MS[backoff_idx]).min(remaining);
+                std::thread::sleep(sleep_dur);
+                if backoff_idx + 1 < BACKOFF_MS.len() {
+                    backoff_idx += 1;
+                }
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(SubprocessError::Wait(err));
+            }
+        }
+    };
+
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// Ballots for every `--issue` reader. Each failure is an [`IssueRead`].
 fn issue_ballots(id: &str) -> Result<Vec<Ballot>, IssueRead> {
     if !which_ok("vissue") {
@@ -1183,9 +1286,20 @@ fn issue_ballots(id: &str) -> Result<Vec<Ballot>, IssueRead> {
     }
     // Drop the OS text: it can run to several sentences, and the next
     // step is `--ballots` whatever the kernel said.
-    let out = match Command::new("vissue").args(["vote", id, "--json"]).output() {
+    let mut cmd = Command::new("vissue");
+    cmd.args(["vote", id, "--json"]);
+    let out = match run_command_with_timeout(&mut cmd, subprocess_timeout()) {
         Ok(out) => out,
-        Err(_) => {
+        Err(SubprocessError::TimedOut(limit)) => {
+            return Err(IssueRead {
+                code: EXIT_VISSUE_FAILED,
+                line: format!(
+                    "vissue vote {id} --json timed out after {}; pass --ballots JSON",
+                    format_timeout(limit)
+                ),
+            });
+        }
+        Err(SubprocessError::Spawn(_) | SubprocessError::Wait(_)) => {
             return Err(IssueRead {
                 code: EXIT_VISSUE_FAILED,
                 line: format!("vissue vote {id} --json could not run; pass --ballots JSON"),
@@ -1312,16 +1426,20 @@ fn load_items(
             "",
         ));
     }
-    let out = Command::new("vissue")
-        .args(["list", "-p", project, "--json"])
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|_| {
-            refuse(
+    let mut cmd = Command::new("vissue");
+    cmd.args(["list", "-p", project, "--json"]);
+    let out =
+        run_command_with_timeout(&mut cmd, subprocess_timeout()).map_err(|err| match err {
+            SubprocessError::TimedOut(limit) => refuse(
+                &format!("vissue list timed out after {}", format_timeout(limit)),
+                "run vissue list -p by hand, or pass --items JSON",
+                "",
+            ),
+            SubprocessError::Spawn(_) | SubprocessError::Wait(_) => refuse(
                 "vissue could not run",
                 "check that it starts, or pass --items JSON",
                 "",
-            )
+            ),
         })?;
     if !out.status.success() {
         let said = vissue_said(&out.stderr);
@@ -1406,11 +1524,18 @@ fn project_not_found(stderr: &[u8]) -> bool {
 /// there are none. The tracker's stderr is read here, not passed on: its
 /// first line follows `vissue said:` when the read fails.
 fn vote_json(id: &str) -> Result<Vec<Ballot>, String> {
-    let out = Command::new("vissue")
-        .args(["vote", id, "--json"])
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|_| format!("vissue vote {id} --json could not run"))?;
+    let mut cmd = Command::new("vissue");
+    cmd.args(["vote", id, "--json"]);
+    let out =
+        run_command_with_timeout(&mut cmd, subprocess_timeout()).map_err(|err| match err {
+            SubprocessError::TimedOut(limit) => format!(
+                "vissue vote {id} --json timed out after {}",
+                format_timeout(limit)
+            ),
+            SubprocessError::Spawn(_) | SubprocessError::Wait(_) => {
+                format!("vissue vote {id} --json could not run")
+            }
+        })?;
     if !out.status.success() {
         let said = vissue_said(&out.stderr);
         return Err(match out.status.code() {
@@ -1443,18 +1568,24 @@ fn settle_seldon(
     let config = dir.join("config.toml");
     let network = dir.join("network.txt");
     let opinions = dir.join("opinions.txt");
-    let st = Command::new("seldon")
-        .arg(&config)
+    let mut cmd = Command::new("seldon");
+    cmd.arg(&config)
         .arg("-o")
         .arg(dir)
         .arg("-n")
         .arg(&network)
         .arg("-a")
-        .arg(&opinions)
-        .status()
-        .context("exec seldon")?;
-    if !st.success() {
-        bail!("seldon exited {st}");
+        .arg(&opinions);
+    let out =
+        run_command_with_timeout(&mut cmd, subprocess_timeout()).map_err(|err| match err {
+            SubprocessError::TimedOut(limit) => {
+                anyhow::anyhow!("seldon timed out after {}", format_timeout(limit))
+            }
+            SubprocessError::Spawn(e) => anyhow::Error::new(e).context("exec seldon"),
+            SubprocessError::Wait(e) => anyhow::Error::new(e).context("wait seldon"),
+        })?;
+    if !out.status.success() {
+        bail!("seldon exited {}", out.status);
     }
     parse_opinions_dir(dir, &job.options, max_iter, tol)
         .map(Some)
@@ -1549,5 +1680,27 @@ mod tests {
         assert!((out["bound"].as_f64().unwrap() - 1.0).abs() < 1e-12);
         assert!(out["predicted_rounds"].is_null());
         assert!(out["note"].as_str().unwrap().contains("asymptotic"));
+    }
+
+    #[test]
+    fn format_timeout_formats_whole_and_fractional_seconds() {
+        assert_eq!(format_timeout(Duration::from_secs(30)), "30s");
+        assert_eq!(format_timeout(Duration::from_millis(250)), "0.250s");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_with_timeout_captures_output_and_kills_slow_child() {
+        let mut ok_cmd = Command::new("sh");
+        ok_cmd.args(["-c", "printf 'out'; printf 'err' >&2"]);
+        let out = run_command_with_timeout(&mut ok_cmd, Duration::from_secs(5)).unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"out");
+        assert_eq!(out.stderr, b"err");
+
+        let mut slow_cmd = Command::new("sh");
+        slow_cmd.args(["-c", "exec sleep 5"]);
+        let err = run_command_with_timeout(&mut slow_cmd, Duration::from_millis(50)).unwrap_err();
+        assert!(matches!(err, SubprocessError::TimedOut(_)), "{err:?}");
     }
 }

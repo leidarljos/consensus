@@ -9,8 +9,8 @@ authors:
     orcid: https://orcid.org/0000-0002-2393-8056
 license: MIT
 repository-code: "https://github.com/leidarljos/consensus"
-version: 0.11.0
-date-released: 2026-12-08
+version: 0.11.1
+date-released: 2026-12-16
 keywords:
   - consensus
   - DeGroot
