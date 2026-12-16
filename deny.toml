@@ -13,3 +13,15 @@ exceptions = [
     # cbindgen writes the C header at build time; none of it is linked.
     { crate = "cbindgen", allow = ["MPL-2.0"] },
 ]
+
+[advisories]
+yanked = "deny"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
