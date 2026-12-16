@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+title: consensus
+message: If you use this software, please cite it using these metadata.
+type: software
+authors:
+  - family-names: Goswami
+    given-names: Rohit
+    email: rgoswami@ieee.org
+    orcid: https://orcid.org/0000-0002-2393-8056
+license: MIT
+repository-code: "https://github.com/leidarljos/consensus"
+version: 0.11.0
+date-released: 2026-12-08
+keywords:
+  - consensus
+  - DeGroot
+  - Friedkin-Johnsen
+  - trust-graph
+  - opinion-dynamics
+abstract: >-
+  Who agrees, weighted by who listens to whom? consensus (crate
+  ljos-consensus) runs DeGroot and Friedkin-Johnsen over a trust graph.
+  Native settle is the test path. A build looks for the Seldon ODE engine
+  only when SELDON_SRC is set, and does not link that GPL code. One ballot
+  per voter; negative or non-finite trust weights are refused.
