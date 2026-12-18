@@ -31,7 +31,7 @@ Options:
           Tracker issue id. Ballots come from `vissue vote ID --json` when `--ballots` is absent
 
       --ballots <BALLOTS>
-          JSON array of {agent, choice}
+          JSON array of {agent, choice}, or - for stdin
 
       --trust <TRUST>
           JSON array of `{from, to, weight}` objects or `[from, to, weight]` tuples

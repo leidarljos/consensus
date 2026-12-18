@@ -38,7 +38,7 @@ enum Cmd {
         /// Tracker issue id. Ballots come from `vissue vote ID --json` when `--ballots` is absent.
         #[arg(long)]
         issue: Option<String>,
-        /// JSON array of {agent, choice}
+        /// JSON array of {agent, choice}, or - for stdin
         #[arg(long)]
         ballots: Option<String>,
         /// JSON array of `{from, to, weight}` objects or `[from, to, weight]` tuples.
@@ -145,7 +145,7 @@ enum Cmd {
         /// Tracker issue id. Ballots come from `vissue vote ID --json` when `--ballots` is absent.
         #[arg(long)]
         issue: Option<String>,
-        /// JSON array of {agent, choice}
+        /// JSON array of {agent, choice}, or - for stdin
         #[arg(long)]
         ballots: Option<String>,
         /// JSON array of {agent, expect}, expect an option or {option: share}
@@ -264,7 +264,7 @@ enum Cmd {
         /// Tracker issue id. Ballots come from `vissue vote ID --json` when `--ballots` is absent.
         #[arg(long)]
         issue: Option<String>,
-        /// JSON array of {agent, choice}.
+        /// JSON array of {agent, choice}, or - for stdin
         #[arg(long)]
         ballots: Option<String>,
         /// JSON array of signed `{from, to, weight}` or `[from, to, weight]` edges.
@@ -423,8 +423,9 @@ fn command() -> clap::Command {
     Cli::command().mut_subcommands(|sub| sub.allow_negative_numbers(true))
 }
 
-/// A command that needs one of two flags and got neither. It is a usage
-/// error, so it is printed and exits as clap's are: [`usage_exit`].
+/// A usage error this program raises itself.
+///
+/// Printed and exited as clap's are: [`usage_exit`].
 #[derive(Debug)]
 struct MissingInput(&'static str);
 
@@ -769,6 +770,10 @@ fn run() -> Result<()> {
             capnp,
             capnp_in,
         } => {
+            // `--capnp-in` reads stdin and does not call `load_ballots`.
+            if let Some(line) = stdin_conflict_line(ballots.as_deref(), capnp_in) {
+                return Err(MissingInput(line).into());
+            }
             let (ballots, trust, anchors, discount, epsilons_map) = if capnp_in {
                 let mut buf = Vec::new();
                 std::io::stdin()
@@ -1107,13 +1112,41 @@ fn discount_from_json(raw: &str) -> Result<std::collections::BTreeMap<String, f6
     Ok(map)
 }
 
-/// `--ballots` JSON. An `--issue` id is read by [`issue_ballots`], which
+/// `--ballots` JSON. The value `-` reads that JSON from stdin.
+/// An `--issue` id is read by [`issue_ballots`], which
 /// reports the sysexits status documented for that read.
 fn load_ballots(ballots: Option<&str>) -> Result<Vec<Ballot>> {
     let Some(raw) = ballots else {
         return Err(MissingInput("pass --ballots JSON or --issue").into());
     };
-    ballots_from_json(raw).map_err(|e| anyhow::anyhow!(ballot_flag_line(&e)))
+    let parsed = if raw == "-" {
+        ballots_from_json(&read_ballots_stdin()?)
+    } else {
+        ballots_from_json(raw)
+    };
+    parsed.map_err(|e| anyhow::anyhow!(ballot_flag_line(&e)))
+}
+
+/// `--ballots -` and `--capnp-in` both read stdin, so the pair is refused.
+///
+/// No other flag reads stdin.
+fn stdin_conflict_line(ballots: Option<&str>, capnp_in: bool) -> Option<&'static str> {
+    if capnp_in && ballots == Some("-") {
+        Some("--ballots -: stdin is the request of --capnp-in")
+    } else {
+        None
+    }
+}
+
+/// The stdin bytes `--ballots -` parses.
+///
+/// Bytes that are not UTF-8 are not a JSON array, so they use that line.
+fn read_ballots_stdin() -> Result<String> {
+    let mut buf = Vec::new();
+    std::io::stdin()
+        .read_to_end(&mut buf)
+        .context("read --ballots from stdin")?;
+    String::from_utf8(buf).map_err(|_| anyhow::anyhow!(ballot_flag_line("at line 1 column 0")))
 }
 
 /// `--ballots` on stderr. A byte the JSON parser refused is not the
