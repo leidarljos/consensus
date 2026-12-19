@@ -9,6 +9,7 @@ authenticate voters. A ballot is only as honest as the process that wrote it.
 
 | Version | Supported |
 | --- | --- |
+| 0.12.x | Yes |
 | 0.11.x | Yes |
 | main | Yes |
 | older | No |
