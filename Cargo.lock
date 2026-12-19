@@ -227,6 +227,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "eindir-core"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3a3724adfa5fc549a06894a9b3c468fd5a35d444b3be4c6b68af91569c6d083"
+dependencies = [
+ "dlpk",
+ "ndarray",
+ "num-traits",
+ "rand",
+ "rand_distr",
+ "rayon",
+ "thiserror",
+]
+
+[[package]]
 name = "either"
 version = "1.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -360,7 +375,7 @@ dependencies = [
  "capnp",
  "cc",
  "clap",
- "eindir-core",
+ "eindir-core 0.8.0",
  "libc",
  "ndarray",
  "rgmin",
@@ -573,7 +588,7 @@ checksum = "3de7b1651649d6767a1bc9b5c76b67938a2dfb70afbde861b8e50738fedca492"
 dependencies = [
  "cbindgen",
  "dlpk",
- "eindir-core",
+ "eindir-core 0.6.0",
  "ndarray",
  "rand",
  "thiserror",
