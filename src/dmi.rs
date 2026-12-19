@@ -62,10 +62,13 @@ pub fn dmi_peer_scores(items: &[Vec<(String, String)>], num_splits: usize) -> Dm
             let a = agent.trim();
             let c = choice.trim();
             if !a.is_empty() && !c.is_empty() {
+                // First ballot on a task wins. `insert` would let a replayed
+                // row replace the vote the score was computed from.
                 voter_set
                     .entry(a.to_string())
                     .or_default()
-                    .insert(task_idx, c.to_string());
+                    .entry(task_idx)
+                    .or_insert(c.to_string());
             }
         }
     }
@@ -125,6 +128,7 @@ pub fn dmi_peer_scores(items: &[Vec<(String, String)>], num_splits: usize) -> Dm
     let mut pos_sum = 0.0_f64;
     for (voter, (sum, cnt)) in &acc {
         let mean = if *cnt > 0 { *sum / *cnt as f64 } else { 0.0 };
+        let mean = if mean.is_finite() { mean } else { 0.0 };
         scores.insert(voter.clone(), mean);
         if mean > 1e-12 {
             pos_sum += mean;
@@ -136,7 +140,12 @@ pub fn dmi_peer_scores(items: &[Vec<(String, String)>], num_splits: usize) -> Dm
     let mut weights = BTreeMap::new();
     for (voter, &score) in &scores {
         let w = if pos_sum > 0.0 {
-            score.max(0.0) / pos_sum
+            let score = if score.is_finite() {
+                score.max(0.0)
+            } else {
+                0.0
+            };
+            score / pos_sum
         } else if !scores.is_empty() {
             1.0 / scores.len() as f64
         } else {
@@ -212,10 +221,15 @@ fn det_lu(mat: &[f64], n: usize) -> f64 {
         return 1.0;
     }
     if n == 1 {
-        return mat[0];
+        return if mat.first().copied().is_some_and(f64::is_finite) {
+            mat[0]
+        } else {
+            0.0
+        };
     }
     if n == 2 {
-        return mat[0] * mat[3] - mat[1] * mat[2];
+        let det = mat[0] * mat[3] - mat[1] * mat[2];
+        return if det.is_finite() { det } else { 0.0 };
     }
     let mut a = mat.to_vec();
     let mut sign = 1.0_f64;
@@ -229,7 +243,7 @@ fn det_lu(mat: &[f64], n: usize) -> f64 {
                 pivot_row = r;
             }
         }
-        if pivot_val <= 1e-15 {
+        if !pivot_val.is_finite() || pivot_val <= 1e-15 {
             return 0.0;
         }
         if pivot_row != k {
@@ -250,7 +264,11 @@ fn det_lu(mat: &[f64], n: usize) -> f64 {
     for k in 0..n {
         det *= a[k * n + k];
     }
-    det
+    if det.is_finite() {
+        det
+    } else {
+        0.0
+    }
 }
 
 #[cfg(test)]
@@ -317,5 +335,30 @@ mod tests {
         assert!((det_lu(&id3, 3) - 1.0 / 27.0).abs() < 1e-12);
         let singular = [1.0, 2.0, 3.0, 2.0, 4.0, 6.0, 0.0, 1.0, 1.0];
         assert!(det_lu(&singular, 3).abs() < 1e-12);
+        assert_eq!(det_lu(&[f64::NAN], 1), 0.0);
+        assert_eq!(det_lu(&[f64::NAN, 0.0, 0.0, 1.0], 2), 0.0);
+    }
+
+    #[test]
+    fn a_replayed_ballot_does_not_replace_the_first_vote() {
+        let mut items = Vec::new();
+        for t in 0..16 {
+            let truth = if t % 2 == 0 { "yes" } else { "no" };
+            items.push(vec![
+                ("a".into(), truth.into()),
+                ("a".into(), "yes".into()),
+                ("b".into(), truth.into()),
+            ]);
+        }
+        let report = dmi_peer_scores(&items, 8);
+        let dmi = report
+            .pairs
+            .iter()
+            .find(|p| p.a == "a" && p.b == "b")
+            .map(|p| p.dmi)
+            .unwrap_or(0.0);
+        assert!(dmi > 0.01, "first vote should still track b, dmi={dmi}");
+        assert!(report.scores.values().all(|s| s.is_finite()));
+        assert!(report.weights.values().all(|w| w.is_finite()));
     }
 }

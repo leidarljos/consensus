@@ -291,7 +291,19 @@ fn parse_opinions_file(path: &Path) -> Result<Vec<f64>, SeldonError> {
         });
     }
     rows.sort_by_key(|(i, _)| *i);
-    Ok(rows.into_iter().map(|(_, v)| v).collect())
+    // A repeated agent index used to be counted twice. The later row is the
+    // one a rewrite left in the file.
+    let mut deduped: Vec<(usize, f64)> = Vec::with_capacity(rows.len());
+    for (idx, val) in rows {
+        if let Some((prev, slot)) = deduped.last_mut() {
+            if *prev == idx {
+                *slot = val;
+                continue;
+            }
+        }
+        deduped.push((idx, val));
+    }
+    Ok(deduped.into_iter().map(|(_, v)| v).collect())
 }
 
 /// Map Seldon's scalar opinions back onto the option simplex.
@@ -424,6 +436,17 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let err = parse_opinions_dir(&dir, &["x".into()], 10, 1e-6).unwrap_err();
         assert!(matches!(err, SeldonError::NoOpinions(_)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_duplicate_agent_index_counts_once() {
+        let dir = tmp("dup");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("opinions_1.txt"), "0, 0\n0, 1\n1, 1\n").unwrap();
+        let out = parse_opinions_dir(&dir, &["hold".into(), "ship".into()], 10, 1e-6).unwrap();
+        assert!(out.shares[0].abs() < 1e-12, "{out:?}");
+        assert!((out.shares[1] - 1.0).abs() < 1e-12, "{out:?}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

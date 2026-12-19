@@ -4,6 +4,19 @@ Versions follow semver at 0.x: a minor bump is a feature, a patch is a fix.
 
 <!-- towncrier release notes start -->
 
+## 0.12.0 (2026-12-18)
+
+### Features
+
+- `--ballots -` reads the ballot array from stdin across `settle`, `surprising`, and `signed` (`--capnp-in` together with `--ballots -` is refused).
+
+### Fixes
+
+- Scale overflowing finite trust rows by the maximum weight in `normalize_trust_row` instead of dividing by `+inf`.
+- Return `None` from `log_score` for non-finite or out-of-range shares, and force non-finite shares in `Outcome::sealed` to tie rather than settle.
+- Coalesce signed graphs identically across dynamics and Harary structural balance checks, and harden calibration, correlation, DMI, exact, median, pool, and replay edge cases.
+
+
 ## 0.11.1 (2026-12-16)
 
 ### Fixes

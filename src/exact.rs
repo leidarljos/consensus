@@ -335,6 +335,9 @@ fn period_of(a: &[Vec<f64>], class: &[usize]) -> usize {
         }
         a
     }
+    if class.is_empty() {
+        return 1;
+    }
     // Any self-loop in a strongly connected class fixes period = 1 immediately.
     if class.iter().any(|&u| a[u][u] > 0.0) {
         return 1;
@@ -669,5 +672,26 @@ mod tests {
             fixed_point(&w_ok, &[0.5]),
             Err(Unsettled::Singular(_))
         ));
+    }
+
+    #[test]
+    fn one_voter_an_empty_panel_and_a_zero_matrix_stay_finite() {
+        let p = fixed_point(&[vec![1.0]], &[1.0]).unwrap();
+        assert!((p[0][0] - 1.0).abs() < 1e-12);
+        let p = fixed_point(&[vec![0.0]], &[0.0]).unwrap();
+        assert!((p[0][0] - 1.0).abs() < 1e-12);
+        assert!(fixed_point(&[], &[]).unwrap().is_empty());
+        assert!(social_power(&[]).is_empty());
+        assert_eq!(effective_voters(&[f64::NAN]), 0.0);
+        let w = vec![vec![0.0, 0.0], vec![0.0, 0.0]];
+        let p = fixed_point(&w, &[0.0, 0.0]).unwrap();
+        for row in &p {
+            assert!(row.iter().all(|x| x.is_finite()));
+            assert!((row.iter().sum::<f64>() - 1.0).abs() < 1e-12, "{row:?}");
+        }
+        let tiny = f64::from_bits(1);
+        let w = vec![vec![1.0 - tiny, tiny], vec![0.5, 0.5]];
+        let p = fixed_point(&w, &[0.5, 0.5]).unwrap();
+        assert!(p.iter().all(|row| row.iter().all(|x| x.is_finite())));
     }
 }

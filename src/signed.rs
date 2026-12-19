@@ -102,30 +102,105 @@ pub fn signed_trust_from_json(raw: &str) -> Result<Vec<(String, String, f64)>, S
     Ok(out)
 }
 
-/// Evaluate Harary structural balance on the undirected sign projection of `trust`.
-#[must_use]
-pub fn structural_balance(agents: &[String], trust: &[(String, String, f64)]) -> StructuralBalance {
+/// One directed row after parallel edges have been summed.
+///
+/// Duplicate `(from, to)` weights add in input order. A sum that overflows
+/// stays at the top finite magnitude of that sign instead of being dropped,
+/// and a sum that cancels is removed. The dynamics and Harary's projection
+/// both read this list, so a replayed opposite edge cannot change one and
+/// not the other.
+fn directed_rows(agents: &[String], trust: &[(String, String, f64)]) -> Vec<Vec<(usize, f64)>> {
     let n = agents.len();
-    let idx: BTreeMap<&str, usize> = agents
+    let idx: HashMap<&str, usize> = agents
         .iter()
         .enumerate()
         .map(|(i, a)| (a.as_str(), i))
         .collect();
-    let mut adj: Vec<Vec<(usize, i8)>> = vec![Vec::new(); n];
-    let mut undirected_edges: Vec<(usize, usize, i8)> = Vec::new();
-    for (from, to, w) in trust {
-        if *w == 0.0 || !w.is_finite() {
+    let mut acc: Vec<BTreeMap<usize, f64>> = (0..n).map(|_| BTreeMap::new()).collect();
+    for (from, to, weight) in trust {
+        if !weight.is_finite() || *weight == 0.0 {
             continue;
         }
         let (Some(&i), Some(&j)) = (idx.get(from.as_str()), idx.get(to.as_str())) else {
             continue;
         };
-        let sign: i8 = if *w > 0.0 { 1 } else { -1 };
-        undirected_edges.push((i, j, sign));
-        if i != j {
-            adj[i].push((j, sign));
-            adj[j].push((i, sign));
+        let row = &mut acc[i];
+        let cur = row.get(&j).copied().unwrap_or(0.0);
+        let sum = cur + *weight;
+        if sum == 0.0 {
+            row.remove(&j);
+        } else if sum.is_finite() {
+            row.insert(j, sum);
+        } else {
+            row.insert(j, f64::copysign(f64::MAX, sum));
         }
+    }
+    acc.into_iter()
+        .map(|row| row.into_iter().collect())
+        .collect()
+}
+
+struct UndirectedSign {
+    sign: i8,
+    /// The two directions disagree, so no 2-coloring can satisfy both.
+    conflict: bool,
+}
+
+fn undirected_signs(
+    rows: &[Vec<(usize, f64)>],
+) -> (BTreeMap<(usize, usize), UndirectedSign>, usize) {
+    let mut undirected: BTreeMap<(usize, usize), UndirectedSign> = BTreeMap::new();
+    let mut self_frustrated = 0usize;
+    for (i, row) in rows.iter().enumerate() {
+        for &(j, w) in row {
+            if !w.is_finite() || w == 0.0 {
+                continue;
+            }
+            let sign: i8 = if w > 0.0 { 1 } else { -1 };
+            if i == j {
+                if sign < 0 {
+                    self_frustrated += 1;
+                }
+                continue;
+            }
+            let key = (i.min(j), i.max(j));
+            match undirected.get_mut(&key) {
+                None => {
+                    undirected.insert(
+                        key,
+                        UndirectedSign {
+                            sign,
+                            conflict: false,
+                        },
+                    );
+                }
+                Some(edge) => {
+                    if edge.sign != sign {
+                        edge.conflict = true;
+                    }
+                }
+            }
+        }
+    }
+    (undirected, self_frustrated)
+}
+
+fn structural_balance_from_rows(
+    agents: &[String],
+    rows: &[Vec<(usize, f64)>],
+) -> StructuralBalance {
+    let n = agents.len();
+    let (undirected, self_frustrated) = undirected_signs(rows);
+    let mut adj: Vec<Vec<(usize, i8)>> = vec![Vec::new(); n];
+    for (&(i, j), edge) in &undirected {
+        if edge.conflict {
+            continue;
+        }
+        adj[i].push((j, edge.sign));
+        adj[j].push((i, edge.sign));
+    }
+    for nbrs in &mut adj {
+        nbrs.sort_by_key(|&(v, _)| v);
     }
 
     let mut color: Vec<i8> = vec![0; n];
@@ -163,16 +238,27 @@ pub fn structural_balance(agents: &[String], trust: &[(String, String, f64)]) ->
         }
     }
 
-    let frustrated_edges = undirected_edges
-        .iter()
-        .filter(|&&(i, j, sign)| color[i] * color[j] != sign)
-        .count();
+    let mut frustrated_edges = self_frustrated;
+    for (&(i, j), edge) in &undirected {
+        if edge.conflict || color[i] * color[j] != edge.sign {
+            frustrated_edges += 1;
+        }
+    }
 
     StructuralBalance {
         balanced: frustrated_edges == 0,
         frustrated_edges,
         camps,
     }
+}
+
+/// Evaluate Harary structural balance on the undirected sign projection of `trust`.
+///
+/// Parallel edges are summed first, and the two directions of a pair must
+/// agree. Input order does not change the camps or the frustrated count.
+#[must_use]
+pub fn structural_balance(agents: &[String], trust: &[(String, String, f64)]) -> StructuralBalance {
+    structural_balance_from_rows(agents, &directed_rows(agents, trust))
 }
 
 /// Run discrete-time Altafini signed opinion dynamics over `ballots` and signed `trust`.
@@ -195,7 +281,14 @@ pub fn settle_signed(
     let (agents, options) = roster(ballots);
     let n = agents.len();
     let m = options.len();
-    let balance = structural_balance(&agents, trust);
+    let rows = directed_rows(&agents, trust);
+    let balance = structural_balance_from_rows(&agents, &rows);
+    // Two positive components are not a bipartition. Bipartite consensus
+    // needs an antagonistic edge that the coalesced rows still carry.
+    let opposed = rows
+        .iter()
+        .enumerate()
+        .any(|(i, row)| row.iter().any(|&(j, w)| j != i && w.is_finite() && w < 0.0));
     if n == 0 || m == 0 {
         return SignedOutcome {
             options,
@@ -225,50 +318,21 @@ pub fn settle_signed(
         .enumerate()
         .map(|(i, a)| (a.as_str(), i))
         .collect();
-    let mut rows: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
-    for (from, to, weight) in trust {
-        if !weight.is_finite() || *weight == 0.0 {
-            continue;
-        }
-        if let (Some(&i), Some(&j)) = (idx.get(from.as_str()), idx.get(to.as_str())) {
-            rows[i].push((j, *weight));
-        }
-    }
-    // Compact CSR of nonzero coalesced entries in exact ascending neighbor order `0..n`.
+    // Compact CSR of the coalesced rows, already in ascending neighbor order.
     let edge_count: usize = rows.iter().map(Vec::len).sum();
     let mut row_ptr = Vec::with_capacity(n + 1);
     let mut col_idx = Vec::with_capacity(edge_count);
     let mut val = Vec::with_capacity(edge_count);
     let mut row_abs = Vec::with_capacity(n);
     row_ptr.push(0);
-    for mut row in rows {
-        row.sort_by_key(|&(j, _)| j);
+    for row in &rows {
         let row_start = col_idx.len();
         let mut abs_sum = 0.0_f64;
-        let mut acc_entry: Option<(usize, f64)> = None;
-        for (j, wt) in row {
-            match acc_entry {
-                Some((prev_j, acc)) if prev_j == j => {
-                    acc_entry = Some((prev_j, acc + wt));
-                }
-                Some((prev_j, acc)) => {
-                    if acc.is_finite() && acc != 0.0 {
-                        abs_sum += acc.abs();
-                        col_idx.push(prev_j);
-                        val.push(acc);
-                    }
-                    acc_entry = Some((j, wt));
-                }
-                None => {
-                    acc_entry = Some((j, wt));
-                }
-            }
-        }
-        if let Some((prev_j, acc)) = acc_entry {
-            if acc.is_finite() && acc != 0.0 {
-                abs_sum += acc.abs();
-                col_idx.push(prev_j);
-                val.push(acc);
+        for &(j, wt) in row {
+            if wt.is_finite() && wt != 0.0 {
+                abs_sum += wt.abs();
+                col_idx.push(j);
+                val.push(wt);
             }
         }
         if !abs_sum.is_finite() {
@@ -325,8 +389,17 @@ pub fn settle_signed(
                 }
             }
             for (cell, &old) in dst_row.iter_mut().zip(prev) {
-                let updated = one_minus_step * old + step * (*cell / norm);
-                max_diff = max_diff.max((updated - old).abs());
+                let mixed = *cell / norm;
+                let updated = if mixed.is_finite() {
+                    one_minus_step * old + step * mixed
+                } else {
+                    old
+                };
+                let updated = if updated.is_finite() { updated } else { old };
+                let diff = (updated - old).abs();
+                if diff.is_finite() {
+                    max_diff = max_diff.max(diff);
+                }
                 *cell = updated;
             }
         }
@@ -345,7 +418,7 @@ pub fn settle_signed(
         "unconverged"
     } else if max_abs < 1e-4 {
         "neutralized"
-    } else if balance.balanced && balance.camps.len() > 1 {
+    } else if balance.balanced && opposed && balance.camps.len() > 1 {
         "bipartite-consensus"
     } else {
         "consensus"
@@ -499,5 +572,82 @@ mod tests {
         for vec in huge.opinions.values() {
             assert!(vec.iter().all(|v| v.is_finite()), "{huge:?}");
         }
+    }
+
+    #[test]
+    fn coalesced_signs_are_order_independent_and_isolated_voters_are_not_bipartite() {
+        let agents = vec!["a".into(), "b".into(), "c".into()];
+        let forward = vec![
+            ("a".into(), "b".into(), 1.0),
+            ("a".into(), "b".into(), -0.25),
+            ("b".into(), "a".into(), 1.0),
+        ];
+        let reverse = vec![
+            ("a".into(), "b".into(), -0.25),
+            ("a".into(), "b".into(), 1.0),
+            ("b".into(), "a".into(), 1.0),
+        ];
+        let left = structural_balance(&agents, &forward);
+        let right = structural_balance(&agents, &reverse);
+        assert!(left.balanced, "{left:?}");
+        assert_eq!(left.frustrated_edges, right.frustrated_edges);
+        assert_eq!(left.camps, right.camps);
+
+        let clash_a = vec![
+            ("a".into(), "b".into(), 1.0),
+            ("b".into(), "a".into(), -1.0),
+        ];
+        let clash_b = vec![
+            ("b".into(), "a".into(), -1.0),
+            ("a".into(), "b".into(), 1.0),
+        ];
+        let a = structural_balance(&agents, &clash_a);
+        let b = structural_balance(&agents, &clash_b);
+        assert!(!a.balanced && a.frustrated_edges >= 1, "{a:?}");
+        assert_eq!(a.frustrated_edges, b.frustrated_edges);
+        assert_eq!(a.camps, b.camps);
+
+        let cancel = vec![
+            ("a".into(), "b".into(), 1.0),
+            ("a".into(), "b".into(), -1.0),
+            ("b".into(), "a".into(), 2.0),
+            ("b".into(), "a".into(), -2.0),
+        ];
+        let gone = structural_balance(&agents, &cancel);
+        assert!(gone.balanced && gone.frustrated_edges == 0, "{gone:?}");
+
+        let ballots = vec![
+            Ballot {
+                agent: "a".into(),
+                choice: "x".into(),
+            },
+            Ballot {
+                agent: "b".into(),
+                choice: "y".into(),
+            },
+        ];
+        let apart = settle_signed(&ballots, &[], 0.5, 20, 1e-9);
+        assert_ne!(apart.regime, "bipartite-consensus", "{apart:?}");
+        assert!(apart.balance.balanced);
+
+        let dropped = settle_signed(&ballots, &[], 0.5, 30, 1e-9);
+        let kept = settle_signed(
+            &ballots,
+            &[
+                ("a".into(), "b".into(), 1e308),
+                ("a".into(), "b".into(), 1e308),
+            ],
+            0.5,
+            30,
+            1e-9,
+        );
+        assert!(kept
+            .opinions
+            .values()
+            .all(|v| v.iter().all(|x| x.is_finite())));
+        assert!(
+            (kept.opinions["a"][0] - dropped.opinions["a"][0]).abs() > 1e-3,
+            "overflowed duplicate edge was dropped: {kept:?}"
+        );
     }
 }

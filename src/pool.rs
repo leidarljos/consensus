@@ -126,7 +126,6 @@ pub fn extremized_log_odds_pool(
     let mut log_vec = vec![0.0_f64; options.len()];
 
     for ((f, _), w) in kept.iter().zip(norm_w) {
-        *norm_weights.entry(f.agent.clone()).or_insert(0.0) += w;
         let row_sum: f64 = options
             .iter()
             .map(|o| {
@@ -137,6 +136,10 @@ pub fn extremized_log_odds_pool(
                     .unwrap_or(0.0)
             })
             .sum();
+        if !(row_sum.is_finite() && row_sum > 0.0) {
+            continue;
+        }
+        *norm_weights.entry(f.agent.clone()).or_insert(0.0) += w;
         for (idx, opt) in options.iter().enumerate() {
             let p = f
                 .probs

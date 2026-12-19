@@ -312,4 +312,16 @@ mod tests {
         assert!(s_good.brier_skill > 0.3);
         assert!(s_good.wilson_95.0 < s_good.accuracy && s_good.accuracy < s_good.wilson_95.1);
     }
+
+    #[test]
+    fn non_finite_probabilities_do_not_poison_the_summary() {
+        let summary =
+            summarize_calibration(&[(f64::NAN, true), (f64::INFINITY, false), (0.0, false)], 4);
+        assert!(summary.brier.is_finite(), "{summary:?}");
+        assert!(summary.log_loss.is_finite(), "{summary:?}");
+        assert!(summary.ece.is_finite() && summary.ace.is_finite());
+        assert!(summary.wilson_95.0.is_finite() && summary.wilson_95.1.is_finite());
+        let (lo, hi) = wilson_interval_95(3, 0);
+        assert_eq!((lo, hi), (0.0, 1.0));
+    }
 }

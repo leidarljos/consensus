@@ -17,8 +17,8 @@ author = "Rohit Goswami"
 # cog.outl(f'release = "{crate_version.version()}"')
 # cog.outl(f'version = "{crate_version.short_version()}"')
 # ]]]
-release = "0.11.1"
-version = "0.11"
+release = "0.12.0"
+version = "0.12"
 # [[[end]]]
 
 extensions = [

@@ -90,13 +90,35 @@ impl Outcome {
     #[must_use]
     pub fn sealed(mut self) -> Self {
         self.converged = self.settled;
+        // A non-finite share is not an ordering. `total_cmp` sorts NaN above
+        // every finite value, and `NaN <= open` is false, so a NaN leader
+        // used to come back settled.
+        if self.shares.iter().any(|s| !s.is_finite()) {
+            self.margin = 0.0;
+            self.tie = true;
+            self.settled = false;
+            self.converged = false;
+            return self;
+        }
         let mut ranked = self.shares.clone();
         ranked.sort_by(|a, b| b.total_cmp(a));
         if ranked.len() >= 2 {
             let n = self.agents.len().max(self.shares.len()).max(1);
-            let open = 2.0 * self.residual + 4.0 * n as f64 * f64::EPSILON;
+            // A non-finite residual is not a distance. Using it raw makes
+            // `margin <= NaN` false, so an exact tie is reported as a win.
+            let residual = if self.residual.is_finite() {
+                self.residual
+            } else {
+                0.0
+            };
+            let open = 2.0 * residual + 4.0 * n as f64 * f64::EPSILON;
             self.margin = ranked[0] - ranked[1];
-            self.tie = self.tie || self.margin <= open;
+            if !self.margin.is_finite() {
+                self.margin = 0.0;
+                self.tie = true;
+            } else {
+                self.tie = self.tie || self.margin <= open;
+            }
         } else {
             self.margin = ranked.first().copied().unwrap_or(0.0);
         }
@@ -212,12 +234,20 @@ pub fn one_ballot_each(ballots: Vec<Ballot>) -> Result<Vec<Ballot>, String> {
 fn opening(agents: &[String], options: &[String], ballots: &[Ballot]) -> Vec<Vec<f64>> {
     let mut x0 = vec![vec![0.0; options.len()]; agents.len()];
     for b in ballots {
-        let i = agents
-            .binary_search(&b.agent)
-            .unwrap_or_else(|_| agents.iter().position(|a| *a == b.agent).unwrap());
-        let k = options
-            .binary_search(&b.choice)
-            .unwrap_or_else(|_| options.iter().position(|o| *o == b.choice).unwrap());
+        let i = match agents.binary_search(&b.agent) {
+            Ok(i) => i,
+            Err(_) => match agents.iter().position(|a| *a == b.agent) {
+                Some(i) => i,
+                None => continue,
+            },
+        };
+        let k = match options.binary_search(&b.choice) {
+            Ok(k) => k,
+            Err(_) => match options.iter().position(|o| *o == b.choice) {
+                Some(k) => k,
+                None => continue,
+            },
+        };
         x0[i][k] = 1.0;
     }
     for row in &mut x0 {
@@ -478,6 +508,20 @@ pub(crate) fn voter_accuracy(
 /// perfect record down from `(n + 1) / (n + 2)` to `0.999`. That is not the
 /// estimator, so nothing is clamped.
 pub(crate) fn class_log(accuracy: f64, matched: bool, classes: f64) -> f64 {
+    // Laplace accuracies sit in `(0, 1)` and `classes` is at least 2, so
+    // those inputs take the same `ln` as before. Anything else (NaN, a
+    // certainty, a one-class row) would make `ln` non-finite and the E step
+    // divide by a zero partition.
+    let classes = if classes.is_finite() && classes > 1.0 {
+        classes
+    } else {
+        2.0
+    };
+    let accuracy = if accuracy.is_finite() && accuracy > 0.0 && accuracy < 1.0 {
+        accuracy
+    } else {
+        UNSEEN_ACCURACY
+    };
     if matched {
         accuracy.ln()
     } else {
@@ -513,7 +557,7 @@ pub fn dawid_skene_with_rounds(
     items: &[Vec<(String, String)>],
     rounds: usize,
 ) -> (std::collections::BTreeMap<String, f64>, usize) {
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::{BTreeMap, HashMap, HashSet};
     let mut voter_names: Vec<&str> = Vec::new();
     let mut voter_id: HashMap<&str, usize> = HashMap::new();
     let mut seen_counts: Vec<f64> = Vec::new();
@@ -534,6 +578,10 @@ pub fn dawid_skene_with_rounds(
         opt_map.clear();
         counts.clear();
         let mut votes = Vec::with_capacity(item.len());
+        // First ballot on this item wins. A later row for the same voter is
+        // a replay: counting it would let a duplicated choice move the
+        // majority and the accuracy.
+        let mut seen_voter = HashSet::new();
         for (voter, choice) in item {
             let v_idx = match voter_id.get(voter.as_str()) {
                 Some(&idx) => idx,
@@ -545,6 +593,9 @@ pub fn dawid_skene_with_rounds(
                     idx
                 }
             };
+            if !seen_voter.insert(v_idx) {
+                continue;
+            }
             seen_counts[v_idx] += 1.0;
             let o_idx = match opt_map.get(choice.as_str()) {
                 Some(&idx) => idx,
@@ -1129,8 +1180,12 @@ pub fn influence_matrix_with(
             continue;
         };
         // A weight that is negative or not finite listens to nobody.
+        // A finite sum keeps the bits of `+=`. Past the overflow, saturating
+        // at the top finite value leaves a finite ratio for the row normaliser
+        // instead of an infinity that divides through to NaN.
         if wt.is_finite() && *wt > 0.0 {
-            w[i][j] += *wt;
+            let sum = w[i][j] + *wt;
+            w[i][j] = if sum.is_finite() { sum } else { f64::MAX };
         }
     }
     let inbound: Vec<Option<f64>> = match self_trust {
@@ -1140,8 +1195,9 @@ pub fn influence_matrix_with(
             let mut counts = vec![0usize; n];
             for (i, row) in w.iter().enumerate() {
                 for (j, &val) in row.iter().enumerate() {
-                    if i != j && val > 0.0 {
-                        sums[j] += val;
+                    if i != j && val > 0.0 && val.is_finite() {
+                        let sum = sums[j] + val;
+                        sums[j] = if sum.is_finite() { sum } else { f64::MAX };
                         counts[j] += 1;
                     }
                 }
@@ -1169,19 +1225,64 @@ pub fn influence_matrix_with(
                 row[i] = if own.is_finite() { own.max(0.0) } else { 0.0 };
             }
             for (x, dj) in row.iter_mut().zip(&d) {
-                *x *= dj;
+                let prod = *x * dj;
+                // Non-finite factors keep the old product, including NaN.
+                // Two finite factors whose product overflows would be an
+                // infinity; keep the top finite magnitude so the row still
+                // has a ratio.
+                *x = if prod.is_finite() || !x.is_finite() || !dj.is_finite() {
+                    prod
+                } else {
+                    f64::MAX
+                };
             }
         }
-        let s: f64 = row.iter().sum();
-        if s > 0.0 {
-            for x in row.iter_mut() {
-                *x /= s;
-            }
-        } else {
-            row.fill(1.0 / n as f64);
-        }
+        normalize_trust_row(row);
     }
     w
+}
+
+/// Divide `row` by its sum. A finite positive sum takes the plain division,
+/// so a row that never overflows is bit-for-bit the old one. A sum of finite
+/// weights that overflowed to `+inf` is scaled by the largest weight first:
+/// dividing by the infinity itself would turn the row into zeros and NaNs.
+fn normalize_trust_row(row: &mut [f64]) {
+    let n = row.len();
+    let s: f64 = row.iter().sum();
+    if s.is_finite() && s > 0.0 {
+        for x in row.iter_mut() {
+            *x /= s;
+        }
+        return;
+    }
+    if s.is_infinite() && s.is_sign_positive() && row.iter().all(|x| x.is_finite()) {
+        let max_w = row.iter().copied().fold(0.0_f64, f64::max);
+        if max_w > 0.0 {
+            let mut t = 0.0_f64;
+            for x in row.iter_mut() {
+                if *x > 0.0 {
+                    *x /= max_w;
+                } else {
+                    *x = 0.0;
+                }
+                t += *x;
+            }
+            if t.is_finite() && t > 0.0 {
+                for x in row.iter_mut() {
+                    *x /= t;
+                }
+                return;
+            }
+        }
+    } else if s > 0.0 {
+        for x in row.iter_mut() {
+            *x /= s;
+        }
+        return;
+    }
+    if n > 0 {
+        row.fill(1.0 / n as f64);
+    }
 }
 
 /// The largest contraction `q = max s_i` the default round cap and
@@ -1639,7 +1740,13 @@ pub fn fj_rounds_to_tol(bound: f64, tol: f64) -> Option<usize> {
     if !(0.0..1.0).contains(&bound) || !(0.0..1.0).contains(&tol) || bound <= 0.0 {
         return None;
     }
-    Some(1 + (tol.ln() / bound.ln()).ceil() as usize)
+    let raw = (tol.ln() / bound.ln()).ceil();
+    if !raw.is_finite() || raw < 0.0 {
+        return None;
+    }
+    // `as usize` saturates. Adding one to that saturation overflows.
+    let whole = usize::try_from(raw as u64).ok()?;
+    whole.checked_add(1)
 }
 
 /// The Friedkin-Johnsen settle as the minimum of an energy, found by
@@ -2020,7 +2127,14 @@ pub fn settle_seldon(
 /// Negative when the voter is worse than chance.
 #[must_use]
 pub fn log_odds(accuracy: f64, floor: f64) -> f64 {
-    let floor = floor.clamp(f64::EPSILON / 2.0, 0.5);
+    let floor = if floor.is_finite() {
+        floor.clamp(f64::EPSILON / 2.0, 0.5)
+    } else {
+        f64::EPSILON / 2.0
+    };
+    // A non-finite accuracy is not a certainty. Clamping `+inf` into
+    // `1 - floor` used to hand that voter the largest finite log odds.
+    let accuracy = if accuracy.is_finite() { accuracy } else { 0.5 };
     let p = accuracy.clamp(floor, 1.0 - floor);
     (p / (1.0 - p)).ln()
 }
@@ -3257,6 +3371,101 @@ mod tests {
                 "{out:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod numerical_rigor {
+    use super::*;
+
+    fn ballot(agent: &str, choice: &str) -> Ballot {
+        Ballot {
+            agent: agent.into(),
+            choice: choice.into(),
+        }
+    }
+
+    #[test]
+    fn a_huge_trust_row_keeps_its_ratios() {
+        let agents = vec!["a".into(), "b".into(), "c".into()];
+        let trust = vec![
+            ("a".into(), "b".into(), 1e308),
+            ("a".into(), "c".into(), 1e308),
+        ];
+        let w = influence_matrix(&agents, &trust, 0.5);
+        assert!(
+            w.iter().all(|row| row.iter().all(|x| x.is_finite())),
+            "{w:?}"
+        );
+        assert!(w[0][0] < 1e-12, "{w:?}");
+        assert!((w[0][1] - 0.5).abs() < 1e-9, "{w:?}");
+        assert!((w[0][2] - 0.5).abs() < 1e-9, "{w:?}");
+
+        let doubled = vec![
+            ("a".into(), "b".into(), 1e308),
+            ("a".into(), "b".into(), 1e308),
+            ("a".into(), "c".into(), 1e308),
+        ];
+        let w = influence_matrix(&agents, &doubled, 0.5);
+        assert!(w[0].iter().all(|x| x.is_finite()), "{w:?}");
+        assert!(w[0][1] > w[0][2], "{w:?}");
+        assert!(w[0][2] > w[0][0] * 1e6, "{w:?}");
+    }
+
+    #[test]
+    fn non_finite_shares_do_not_settle_and_log_odds_stay_finite() {
+        let out = Outcome {
+            shares: vec![0.7, f64::NAN],
+            settled: true,
+            residual: 0.0,
+            agents: vec!["a".into(), "b".into()],
+            ..Outcome::default()
+        }
+        .sealed();
+        assert!(!out.settled && out.tie, "{out:?}");
+
+        let tied = Outcome {
+            shares: vec![0.5, 0.5],
+            settled: true,
+            residual: f64::NAN,
+            agents: vec!["a".into(), "b".into()],
+            ..Outcome::default()
+        }
+        .sealed();
+        assert!(tied.tie && !tied.settled, "{tied:?}");
+
+        assert!(log_odds(f64::NAN, record::TRUST_FLOOR).is_finite());
+        assert!(log_odds(f64::INFINITY, record::TRUST_FLOOR).abs() < 1e-12);
+        let weights =
+            record::calibration_weights(&[("a".into(), f64::INFINITY), ("b".into(), 0.8)]);
+        let of = |who: &str| weights.iter().find(|(n, _)| n == who).unwrap().1;
+        assert!(of("b") > of("a"), "{weights:?}");
+        assert!(fj_rounds_to_tol(1.0 - f64::EPSILON, 1e-300).is_some());
+        assert_eq!(fj_rounds_to_tol(0.5, f64::NAN), None);
+    }
+
+    #[test]
+    fn a_repeated_ballot_does_not_move_dawid_skene() {
+        let once = vec![vec![("a".into(), "yes".into()), ("b".into(), "no".into())]];
+        let twice = vec![vec![
+            ("a".into(), "yes".into()),
+            ("a".into(), "no".into()),
+            ("b".into(), "no".into()),
+        ]];
+        let a1 = dawid_skene(&once, 5);
+        let a2 = dawid_skene(&twice, 5);
+        assert!((a1["a"] - a2["a"]).abs() < 1e-12, "{a1:?} {a2:?}");
+        assert!((a1["b"] - a2["b"]).abs() < 1e-12, "{a1:?} {a2:?}");
+    }
+
+    #[test]
+    fn one_voter_settles_without_panicking() {
+        let out = settle_exact(&[ballot("a", "yes")], &[], &Opts::default());
+        assert!(out.shares.iter().all(|s| s.is_finite()), "{out:?}");
+        assert!((out.shares.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+        let empty = settle_exact(&[], &[], &Opts::default());
+        assert!(empty.shares.is_empty());
+        assert!(!empty.settled);
     }
 }
 

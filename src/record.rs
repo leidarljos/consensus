@@ -1,7 +1,7 @@
 //! A panel history: ballots in the order they were cast, and the outcome
 //! named for a question when one was named.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -113,6 +113,8 @@ pub fn history_from_json(raw: &str) -> Result<History, String> {
     let mut order: Vec<String> = Vec::new();
     let mut ballots: BTreeMap<String, Vec<Cast>> = BTreeMap::new();
     let mut identity: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
+    // Seat of each agent on a question, so a repeat is not a scan of the list.
+    let mut seat: HashMap<String, HashMap<String, usize>> = HashMap::new();
     for row in file.ballots {
         let question = row.question.trim().to_string();
         let agent = row.agent.trim().to_string();
@@ -155,20 +157,12 @@ pub fn history_from_json(raw: &str) -> Result<History, String> {
             None => (stated_family, stated_key),
         };
         identity.insert(agent.clone(), (family.clone(), key.clone()));
-        for list in ballots.values_mut() {
-            for cast in list.iter_mut() {
-                if cast.agent == agent {
-                    cast.family.clone_from(&family);
-                    cast.key.clone_from(&key);
-                }
-            }
-        }
-        let list = ballots.entry(question.clone()).or_insert_with(|| {
-            order.push(question.clone());
-            Vec::new()
-        });
-        match list.iter().position(|c| c.agent == agent) {
-            Some(i) if list[i].choice == choice => {
+        let known = seat.get(&question).and_then(|m| m.get(&agent)).copied();
+        if let Some(i) = known {
+            let Some(list) = ballots.get_mut(&question) else {
+                return Err(format!("record json: {question} lost its ballots"));
+            };
+            if list[i].choice == choice {
                 list[i].family.clone_from(&family);
                 list[i].key.clone_from(&key);
                 match (list[i].confidence, row.confidence) {
@@ -180,23 +174,38 @@ pub fn history_from_json(raw: &str) -> Result<History, String> {
                     }
                     _ => {}
                 }
-                continue;
-            }
-            Some(i) => {
+            } else {
                 return Err(format!(
                     "record json: {agent} voted twice on {question}, for {:?} and {choice:?}",
                     list[i].choice
                 ));
             }
-            None => {}
+            continue;
         }
+        let list = ballots.entry(question.clone()).or_insert_with(|| {
+            order.push(question.clone());
+            Vec::new()
+        });
+        let index = list.len();
         list.push(Cast {
-            agent,
+            agent: agent.clone(),
             choice,
             confidence: row.confidence,
             family,
             key,
         });
+        seat.entry(question).or_default().insert(agent, index);
+    }
+    // A key or family named on a later ballot applies to the earlier ones.
+    // Doing that here is one pass; rewriting every cast on every ballot was
+    // quadratic in the pool.
+    for list in ballots.values_mut() {
+        for cast in list.iter_mut() {
+            if let Some((family, key)) = identity.get(&cast.agent) {
+                cast.family.clone_from(family);
+                cast.key.clone_from(key);
+            }
+        }
     }
     let mut outcomes: BTreeMap<String, String> = BTreeMap::new();
     for row in file.outcomes {
@@ -263,9 +272,10 @@ pub fn lineage_weights(
     let mut agents: Vec<String> = Vec::new();
     let mut family: Vec<Option<String>> = Vec::new();
     let mut key: Vec<Option<String>> = Vec::new();
+    let mut seen_agent = BTreeSet::new();
     for (agent, fam, k) in voters {
         let agent = agent.trim();
-        if agent.is_empty() || agents.iter().any(|a| a == agent) {
+        if agent.is_empty() || !seen_agent.insert(agent.to_string()) {
             continue;
         }
         agents.push(agent.to_string());
@@ -345,16 +355,27 @@ pub fn history_lineage(history: &History) -> BTreeMap<String, f64> {
 /// every voter gets the pooled accuracy. A voter with no ballot gets the
 /// pooled accuracy too. An empty record is `0.5`. The output keeps the
 /// input order.
+fn nonneg_finite(x: f64) -> f64 {
+    if x.is_finite() && x > 0.0 {
+        x
+    } else {
+        0.0
+    }
+}
+
 #[must_use]
 pub fn shrunk_accuracy(records: &[(String, (f64, f64))]) -> Vec<(String, f64)> {
     let (hits, seen) = records.iter().fold((0.0, 0.0), |(h, n), (_, (hit, miss))| {
+        let hit = nonneg_finite(*hit);
+        let miss = nonneg_finite(*miss);
         (h + hit, n + hit + miss)
     });
     let pooled = if seen > 0.0 { hits / seen } else { 0.5 };
     let read: Vec<(f64, f64)> = records
         .iter()
-        .filter(|(_, (h, m))| h + m > 0.0)
-        .map(|(_, (h, m))| (h / (h + m), h + m))
+        .map(|(_, (h, m))| (nonneg_finite(*h), nonneg_finite(*m)))
+        .filter(|(h, m)| h + m > 0.0)
+        .map(|(h, m)| (h / (h + m), h + m))
         .collect();
     let strength = if read.len() >= 2 && seen > 1.0 {
         let k = read.len() as f64;
@@ -370,6 +391,8 @@ pub fn shrunk_accuracy(records: &[(String, (f64, f64))]) -> Vec<(String, f64)> {
     records
         .iter()
         .map(|(who, (h, m))| {
+            let h = nonneg_finite(*h);
+            let m = nonneg_finite(*m);
             let n = h + m;
             let p = match strength {
                 Some(s) if n + s > 0.0 => (n * (h + 1.0) / (n + 2.0) + s * pooled) / (n + s),
@@ -419,6 +442,9 @@ pub fn quadratic_score(shares: &[(String, f64)], outcome: &str) -> f64 {
     let mut sum = 0.0;
     let mut seen = false;
     for (option, p) in shares {
+        // A non-finite share is not mass. Leaving it in the sum makes the
+        // Brier score NaN, which then poisons the replay mean.
+        let p = if p.is_finite() { *p } else { 0.0 };
         let y = if option == outcome { 1.0 } else { 0.0 };
         if option == outcome {
             seen = true;
@@ -444,11 +470,20 @@ pub fn log_score(shares: &[(String, f64)], outcome: &str) -> Option<f64> {
         .find(|(option, _)| option == outcome)
         .map(|(_, p)| *p)
         .unwrap_or(0.0);
-    if p > 0.0 {
-        Some(-p.ln())
+    // `p > 1` used to return a negative score, better than a perfect
+    // forecast. A share only rounding pushed past one is still a certainty.
+    let p = if p.is_finite() && p > 0.0 {
+        if p <= 1.0 {
+            p
+        } else if p <= 1.0 + 8.0 * f64::EPSILON {
+            1.0
+        } else {
+            return None;
+        }
     } else {
-        None
-    }
+        return None;
+    };
+    Some(-p.ln())
 }
 
 /// One scored forecast.
@@ -486,6 +521,7 @@ fn probability_of(shares: &[(String, f64)], outcome: &str) -> f64 {
         .iter()
         .find(|(option, _)| option == outcome)
         .map(|(_, p)| *p)
+        .filter(|p| p.is_finite())
         .unwrap_or(0.0)
 }
 
@@ -503,7 +539,13 @@ fn weighted_shares(
     let mass_of = |use_weights: bool| -> (Vec<f64>, f64) {
         let mut mass = vec![0.0; options.len()];
         let mut total = 0.0;
+        let mut seen = BTreeSet::new();
         for b in ballots {
+            // First ballot for an agent wins. A duplicated row must not
+            // mint a second vote.
+            if !seen.insert(b.agent.as_str()) {
+                continue;
+            }
             let w = if use_weights {
                 weights.get(&b.agent).copied().unwrap_or(0.0)
             } else {
@@ -543,7 +585,11 @@ fn learned_weights(history: &History, end: usize, current: &[Cast]) -> BTreeMap<
         let Some(outcome) = q.outcome.as_deref() else {
             continue;
         };
+        let mut seen = BTreeSet::new();
         for b in &q.ballots {
+            if !seen.insert(b.agent.as_str()) {
+                continue;
+            }
             let slot = rec.entry(b.agent.clone()).or_insert((0.0, 0.0));
             if b.choice == outcome {
                 slot.0 += 1.0;
@@ -658,7 +704,11 @@ pub fn replay(history: &History) -> Replay {
             let rows: Vec<&Scored> = scored.iter().filter(|s| s.method == *method).collect();
             let n = rows.len();
             let brier = (n > 0).then(|| rows.iter().map(|s| s.brier).sum::<f64>() / n as f64);
-            let finite: Vec<f64> = rows.iter().filter_map(|s| s.log_score).collect();
+            let finite: Vec<f64> = rows
+                .iter()
+                .filter_map(|s| s.log_score)
+                .filter(|s| s.is_finite())
+                .collect();
             MethodScore {
                 method: (*method).to_string(),
                 scored: n,
@@ -680,7 +730,8 @@ pub fn replay(history: &History) -> Replay {
 /// doi:10.1175/1520-0450(1973)012<0595:ANVPOT>2.0.CO;2).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ConfidenceBins {
-    pub bins: BTreeMap<u16, (u32, u32)>,
+    /// `(stated, hits)`. `u64` so a long pool does not wrap the counters.
+    pub bins: BTreeMap<u16, (u64, u64)>,
 }
 
 fn thousandth(stated: f64) -> Option<u16> {
@@ -699,9 +750,9 @@ pub fn observe_confidence(bins: &ConfidenceBins, stated: f64, correct: bool) -> 
         return next;
     };
     let slot = next.bins.entry(bin).or_insert((0, 0));
-    slot.0 += 1;
+    slot.0 = slot.0.saturating_add(1);
     if correct {
-        slot.1 += 1;
+        slot.1 = slot.1.saturating_add(1);
     }
     next
 }
@@ -718,7 +769,7 @@ pub fn calibrated_confidence(bins: &ConfidenceBins, stated: f64) -> f64 {
         return 0.0;
     };
     match bins.bins.get(&bin) {
-        Some((n, hits)) if *n > 0 => f64::from(*hits) / f64::from(*n),
+        Some((n, hits)) if *n > 0 => *hits as f64 / *n as f64,
         _ => stated.clamp(0.0, 1.0),
     }
 }
@@ -924,6 +975,12 @@ mod tests {
         assert!((log - (-0.75_f64.ln())).abs() < 1e-12);
         assert!(log_score(&[("no".into(), 1.0)], "yes").is_none());
         assert!((quadratic_score(&[("no".into(), 1.0)], "yes") - 2.0).abs() < 1e-12);
+        assert!(log_score(&[("yes".into(), 2.0)], "yes").is_none());
+        assert!(log_score(&[("yes".into(), f64::NAN)], "yes").is_none());
+        assert!(log_score(&[("yes".into(), f64::INFINITY)], "yes").is_none());
+        assert!(log_score(&[("yes".into(), 1.0)], "yes").unwrap().abs() < 1e-15);
+        let poisoned = quadratic_score(&[("yes".into(), f64::NAN)], "yes");
+        assert!(poisoned.is_finite(), "{poisoned}");
     }
 
     #[test]
@@ -1159,5 +1216,37 @@ mod tests {
         let kept = abstain_below(&ballots, &bins, 0.5);
         let names: Vec<&str> = kept.iter().map(|b| b.agent.as_str()).collect();
         assert_eq!(names, ["quiet", "plain"]);
+    }
+
+    #[test]
+    fn a_later_key_fills_the_earlier_ballot_and_bad_counts_stay_finite() {
+        let raw = r#"{
+            "ballots": [
+                {"question": "q1", "agent": "a", "choice": "yes"},
+                {"question": "q2", "agent": "a", "choice": "no", "key": "k", "family": "model:a"},
+                {"question": "q2", "agent": "b", "choice": "yes", "key": "k"}
+            ],
+            "outcomes": []
+        }"#;
+        let h = history_from_json(raw).unwrap();
+        assert_eq!(h.questions[0].ballots[0].key.as_deref(), Some("k"));
+        assert_eq!(h.questions[0].ballots[0].family.as_deref(), Some("model:a"));
+        let w = history_lineage(&h);
+        assert!(
+            (w["a"] - 0.5).abs() < 1e-12 && (w["b"] - 0.5).abs() < 1e-12,
+            "{w:?}"
+        );
+
+        let shrunk = shrunk_accuracy(&[
+            ("a".into(), (f64::NAN, 1.0)),
+            ("b".into(), (1.0, f64::INFINITY)),
+            ("c".into(), (-3.0, 1.0)),
+        ]);
+        assert!(
+            shrunk
+                .iter()
+                .all(|(_, p)| p.is_finite() && (0.0..=1.0).contains(p)),
+            "{shrunk:?}"
+        );
     }
 }

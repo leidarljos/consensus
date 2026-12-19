@@ -27,11 +27,29 @@ fn dist(a: &[f64], b: &[f64]) -> f64 {
 }
 
 /// A point shared by more than half the rows, if there is one.
+fn point_key(p: &[f64]) -> Vec<u64> {
+    p.iter()
+        .map(|x| if *x == 0.0 { 0 } else { x.to_bits() })
+        .collect()
+}
+
 fn strict_majority(points: &[Vec<f64>]) -> Option<Vec<f64>> {
     let n = points.len();
+    // NaN is not equal to itself. The scan below uses `==`.
+    if points.iter().any(|p| p.iter().any(|x| !x.is_finite())) {
+        for (i, p) in points.iter().enumerate() {
+            if points.iter().skip(i).filter(|q| identical(q, p)).count() * 2 > n {
+                return Some(p.clone());
+            }
+        }
+        return None;
+    }
+    let mut counts: HashMap<Vec<u64>, (usize, usize)> = HashMap::with_capacity(n);
     for (i, p) in points.iter().enumerate() {
-        if points.iter().skip(i).filter(|q| identical(q, p)).count() * 2 > n {
-            return Some(p.clone());
+        let slot = counts.entry(point_key(p)).or_insert((i, 0));
+        slot.1 += 1;
+        if slot.1 * 2 > n {
+            return Some(points[slot.0].clone());
         }
     }
     None
@@ -138,21 +156,31 @@ pub fn geometric_median(
             if nearest.is_none_or(|(_, best)| d.total_cmp(&best).is_lt()) {
                 nearest = Some((i, d));
             }
-            if d > tol || d.is_nan() {
-                let w = 1.0 / d;
-                den += w;
+            // A distance smaller than a reciprocal can represent used to
+            // push `den` to infinity and abort the whole step.
+            let weight = if d.is_finite() && d > tol {
+                1.0 / d
+            } else {
+                0.0
+            };
+            if weight.is_finite() && weight > 0.0 {
+                den += weight;
                 for (slot, x) in next.iter_mut().zip(p) {
-                    *slot += w * x;
+                    *slot += weight * x;
                 }
             }
         }
         if let Some((i, d)) = nearest {
-            if d <= tol {
+            let too_close = d <= tol || (d.is_finite() && d > 0.0 && !(1.0 / d).is_finite());
+            if too_close {
                 if is_minimizer(points, i) {
                     return (points[i].clone(), r, 0.0, true);
                 }
                 nudge_into(points, i, &mut next);
                 last = dist(&next, &y);
+                if !last.is_finite() {
+                    break;
+                }
                 std::mem::swap(&mut y, &mut next);
                 continue;
             }
@@ -332,5 +360,12 @@ mod tests {
         }
         let gnorm = (grad[0] * grad[0] + grad[1] * grad[1]).sqrt();
         assert!(gnorm < 1e-7, "med={med:?}, gnorm={gnorm}");
+    }
+
+    #[test]
+    fn a_subnormal_gap_does_not_make_the_median_non_finite() {
+        let points = vec![vec![0.0, 0.0], vec![1e-320, 0.0], vec![0.0, 1e-320]];
+        let (med, _, _, _) = geometric_median(&points, 1e-323, 30);
+        assert!(med.iter().all(|x| x.is_finite()), "{med:?}");
     }
 }

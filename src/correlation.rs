@@ -94,7 +94,15 @@ fn answers(
             if let Some(Some(truth)) = truths.get(t) {
                 return Some(truth.clone());
             }
-            let mut options: Vec<&str> = it.iter().map(|(_, c)| c.as_str()).collect();
+            // First ballot per voter. A replayed row must not add a second
+            // log-weight, or a choice, for the same person.
+            let mut seen = std::collections::HashSet::new();
+            let deduped: Vec<(&str, &str)> = it
+                .iter()
+                .filter(|(v, _)| seen.insert(v.as_str()))
+                .map(|(v, c)| (v.as_str(), c.as_str()))
+                .collect();
+            let mut options: Vec<&str> = deduped.iter().map(|(_, c)| *c).collect();
             options.sort_unstable();
             options.dedup();
             let k = options.len().max(2) as f64;
@@ -104,10 +112,10 @@ fn answers(
                     // The accuracies are the Laplace-smoothed estimate, in
                     // (0, 1), so `ln` needs no clamp. A missing voter takes
                     // the empty-record prior the estimator shares.
-                    let log: f64 = it
+                    let log: f64 = deduped
                         .iter()
                         .map(|(v, c)| {
-                            crate::class_log(crate::voter_accuracy(&accuracy, v), c == o, k)
+                            crate::class_log(crate::voter_accuracy(&accuracy, v), *c == o, k)
                         })
                         .sum();
                     (o, log)
@@ -193,6 +201,9 @@ impl Natural {
 
 /// `C(n, k)`, each partial product `C(n - k + i, i)` an integer.
 fn binomial(n: u64, k: u64) -> Natural {
+    if k > n {
+        return Natural::default();
+    }
     let k = k.min(n - k);
     let mut v = Natural::of(1);
     for i in 1..=k {
@@ -212,6 +223,9 @@ fn fisher_passes(m: u64, r: u64, c: u64, both: u64, level: f64) -> bool {
         return true;
     }
     if level.is_nan() || level <= 0.0 {
+        return false;
+    }
+    if m == 0 || r > m || c > m || both > r || both > c {
         return false;
     }
     let (lo, hi) = ((r + c).saturating_sub(m), r.min(c));
@@ -238,14 +252,66 @@ fn fisher_passes(m: u64, r: u64, c: u64, both: u64, level: f64) -> bool {
     }
     // Doubling a double is exact, and some number of doublings makes
     // `level` an integer: level = scaled / 2^shift.
-    let (mut scaled, mut shift) = (level, 0);
+    let (mut scaled, mut shift) = (level, 0u32);
     while scaled.fract() != 0.0 {
+        if shift >= 4096 || !scaled.is_finite() {
+            return false;
+        }
         scaled *= 2.0;
         shift += 1;
+    }
+    if !scaled.is_finite() || !(0.0..=u64::MAX as f64).contains(&scaled) {
+        return false;
     }
     tail.shl(shift);
     all.mul(scaled as u64);
     tail.le(&all)
+}
+
+/// Phi coefficient of a 2x2 count table.
+///
+/// For `m <= 2^26` the products fit in the binary64 mantissa, and the
+/// expression is the one `derive/sympy/jury.py` checks. Above that the
+/// products cancel in binary64: the numerator is formed in `u128` so a
+/// one-count excess does not round to zero.
+fn phi_coefficient(m: u64, r: u64, c: u64, both: u64) -> f64 {
+    if m == 0 || r > m || c > m || both > r || both > c {
+        return 0.0;
+    }
+    let mr = m - r;
+    let mc = m - c;
+    if r == 0 || c == 0 || mr == 0 || mc == 0 {
+        return 0.0;
+    }
+    if m <= 1 << 26 {
+        let (mf, rf, cf, bf) = (m as f64, r as f64, c as f64, both as f64);
+        let spread = rf * (mf - rf) * cf * (mf - cf);
+        if spread > 0.0 {
+            return ((bf * mf - rf * cf) / spread.sqrt()).clamp(-1.0, 1.0);
+        }
+        return 0.0;
+    }
+    let left = u128::from(both) * u128::from(m);
+    let right = u128::from(r) * u128::from(c);
+    if left == right {
+        return 0.0;
+    }
+    let (neg, mag) = if left >= right {
+        (false, left - right)
+    } else {
+        (true, right - left)
+    };
+    let den = (r as f64).sqrt() * (mr as f64).sqrt() * (c as f64).sqrt() * (mc as f64).sqrt();
+    if !(den.is_finite() && den > 0.0) {
+        return 0.0;
+    }
+    let rho = (mag as f64) / den;
+    let rho = if neg { -rho } else { rho };
+    if rho.is_finite() {
+        rho.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 /// The correlation of the voters' correctness over `items`, each a list of
@@ -304,11 +370,7 @@ pub fn correlation(
             }
             // Pearson's correlation of two scores of 0 and 1, read off the
             // pair's 2x2 table (derive/sympy/jury.py).
-            let (mf, rf, cf) = (m as f64, r as f64, c as f64);
-            let spread = rf * (mf - rf) * cf * (mf - cf);
-            if spread > 0.0 {
-                rho[i][j] = ((both as f64 * mf - rf * cf) / spread.sqrt()).clamp(-1.0, 1.0);
-            }
+            rho[i][j] = phi_coefficient(m, r, c, both);
             if rho[i][j] > 0.0 && fisher_passes(m, r, c, both, gate) {
                 counted[i][j] = rho[i][j];
             }
@@ -503,5 +565,22 @@ mod tests {
                 gate_grid::RHO[k]
             );
         }
+    }
+
+    #[test]
+    fn phi_keeps_the_sign_of_a_one_count_excess_past_the_mantissa() {
+        let m = (1u64 << 53) + 17;
+        let r = (1u64 << 52) + 3;
+        let c = (1u64 << 52) + 9;
+        let both = 2_251_799_813_685_250u64;
+        let rho = phi_coefficient(m, r, c, both);
+        assert!(rho > 0.0 && rho.is_finite(), "{rho}");
+        let (mf, rf, cf, bf) = (m as f64, r as f64, c as f64, both as f64);
+        let spread = rf * (mf - rf) * cf * (mf - cf);
+        let naive = (bf * mf - rf * cf) / spread.sqrt();
+        assert_eq!(naive, 0.0, "binary64 cancellation dropped the excess");
+        assert!(!fisher_passes(10, 11, 5, 5, 0.05));
+        assert!(!fisher_passes(10, 5, 5, 5, f64::NAN));
+        assert!(fisher_passes(10, 5, 5, 5, f64::INFINITY));
     }
 }
