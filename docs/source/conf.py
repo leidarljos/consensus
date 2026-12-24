@@ -46,7 +46,7 @@ html_context = {
     "source_user": "leidarljos",
     "source_repo": "consensus",
     "source_version": "main",
-    "source_docs_path": "/docs/source/",
+    "source_docs_path": "/docs/orgmode/",
     "og_image": "https://leidarljos.github.io/consensus/_static/og.png",
     # The page's own opening words, or its own headings where a page has no lede.
     "page_descriptions": {
@@ -155,6 +155,9 @@ def setup(app: object) -> None:
         context: dict,
         doctree: object,
     ) -> None:
+        chapter = _ROOT / "docs" / "orgmode" / f"{pagename}.org"
+        if context.get("page_source_suffix"):
+            context["page_source_suffix"] = ".org" if chapter.is_file() else None
         top = _top_sections(doctree)
         if top and isinstance(top[0][0], nodes.title):
             context["crumb_title"] = top[0][0].astext()
