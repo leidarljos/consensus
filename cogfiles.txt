@@ -3,8 +3,8 @@
 # cogapp, not cocogitto: both install a command named cog.
 docs/source/conf.py -I scripts
 # Samples and the settle flag list. Each file's cog blocks run the binary.
-README.md
-docs/orgmode/getting-started.org
+README.md -I scripts -p "import cog_samples"
+docs/orgmode/getting-started.org -I scripts -p "import cog_samples"
 docs/orgmode/howto.org -I scripts -p "import cog_samples"
-docs/orgmode/index.org
-docs/orgmode/reference.org
+docs/orgmode/index.org -I scripts -p "import cog_samples"
+docs/orgmode/reference.org -I scripts -p "import cog_samples"
