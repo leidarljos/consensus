@@ -7,17 +7,7 @@ The flags are what =ljos-consensus settle --help= prints.
 =ljos-consensus --help settle= prints that same page.
 =ljos-consensus --help= on its own lists the commands.
 
-# [[[cog
-# import pathlib, sys
-# _root = pathlib.Path.cwd()
-# while not (_root / "scripts" / "cog_samples.py").is_file():
-#     if _root.parent == _root:
-#         raise SystemExit("cog_samples.py: run from the consensus checkout")
-#     _root = _root.parent
-# sys.path.insert(0, str(_root / "scripts"))
-# import cog_samples
-# cog.out(cog_samples.org_sample("reference_settle_help"))
-# ]]]
+# [[[cog cog.out(cog_samples.org_sample("reference_settle_help")) ]]]
 #+begin_src console
 $ ljos-consensus settle --help
 Weigh ballots on a trust graph and print the shares.
@@ -254,6 +244,24 @@ size =--max-iter= by judgement. One unanchored voter voids the
 guarantee for the whole panel, which is what the maximum says.
 =--susceptibility= must be in [0, 1], as it must for =settle=, and a value
 outside that range is refused.
+
+* What a settle refuses
+
+A bad input stops the run with one line and exit 1. No value is clamped.
+
+# [[[cog cog.out(cog_samples.org_sample("reference_refusals")) ]]]
+#+begin_src console
+$ ljos-consensus settle --ballots '[{"agent":"alice","choice":"ship"},{"agent":"alice","choice":"hold"}]'
+Error: --ballots: alice voted twice, for "ship" and "hold"; one ballot per voter
+$ ljos-consensus settle --ballots '[{"agent":"alice","choice":"ship"},{"agent":"bob","choice":"hold"}]' --trust '[["alice","bob",-1]]'
+Error: --trust: a weight must be finite and not negative, got -1
+#+end_src
+# [[[end]]]
+
+A blank name, a blank choice and a setting out of range are refused the same
+way. The same choice twice from one voter counts once. Names are trimmed and
+their case is kept, so =Ship= and =ship= are two options. A trust row that
+names someone without a ballot changes nothing.
 
 * The step
 

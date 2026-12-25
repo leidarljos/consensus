@@ -379,6 +379,12 @@ When the records differ by no more than binomial noise, as they do after one out
 A voter at or below chance keeps the floor =2^-52=, the least weight that still moves a sum with one, and the same floor clamps a bare accuracy of zero or one.
 =ljos learn= keeps its own copy of both, with 0.01 for the floor and the clamp.
 
+* What a ballot proves
+
+A ballot is a name and a choice, and it is as honest as the tracker it comes from.
+The tracker keeps one ballot per identity, and a process that can write the tracker can vote under any name.
+This crate does not authenticate voters: whoever hands it the ballots answers for them.
+
 * One voice per family or key
 
 A family name or a key is a common cause a short history cannot measure yet.
@@ -423,4 +429,5 @@ One command runs each check:
 
 Seldon is an opinion-dynamics engine that integrates the same models as ordinary differential equations.
 This crate can write its inputs and read its output so the discrete step can be checked against a second implementation.
-It does not link Seldon; it runs the binary when present.
+It does not link Seldon, whose licence is the GPL; it runs the binary when present.
+Seldon's DeGroot model has no anchor, so a panel with a susceptibility below one settles with the native engines only.
