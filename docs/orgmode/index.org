@@ -9,15 +9,10 @@
        <img class="vi-hero-mark" src="_static/mark.svg" width="64" height="64" alt="" />
        <div>
          <p class="vi-hero-name">consensus</p>
-         <p class="vi-hero-tag">Who agrees, weighted by who listens to whom.</p>
+         <p class="vi-hero-tag">Who agrees, weighted by who listens to whom?</p>
        </div>
      </div>
-     <p class="vi-hero-tagline">DeGroot and Friedkin-Johnsen settles over ballots and a trust graph.</p>
-     <div class="vi-hero-pills">
-       <span>Discrete model</span>
-       <span>Seldon export</span>
-       <span>JSON in, JSON out</span>
-     </div>
+     <p class="vi-hero-tagline">A tally counts ballots. A settle weighs them: each voter listens to the voters it trusts and moves toward their opinion.</p>
      <div class="vi-hero-actions">
        <a class="vi-btn vi-btn-gold" href="getting-started.html">Get started</a>
        <a class="vi-btn vi-btn-ghost" href="reference.html">Reference</a>
@@ -25,43 +20,36 @@
    </div>
 #+end_export
 
-A tally counts ballots. A settle weighs them: each voter listens to the
-voters it trusts and moves toward their opinion. Where that iteration stops
-is the group's position. =ljos-consensus= is the discrete model as one
-binary: ballots and trust rows in, shares and rounds out. It can also write
-the inputs for the Seldon opinion-dynamics engine and read its output.
-
 * Install
-
-From this checkout:
-
-#+begin_src console
-$ cargo install --locked --path .
-#+end_src
-
-Cargo puts the binary in =~/.cargo/bin=. =--version= matches =version= in
-=Cargo.toml=. The crates.io release needs cargo-binstall, which is not a
-cargo built-in, and it can be a different version from this checkout:
 
 #+begin_src console
 $ cargo install --locked cargo-binstall
 $ cargo binstall --locked ljos-consensus
-$ ljos-consensus settle --ballots '[{"agent":"a","choice":"ship"},{"agent":"b","choice":"hold"}]'
 #+end_src
 
 * First minute
 
-# [[[cog cog.out(cog_samples.org_sample("readme_first")) ]]]
+# [[[cog cog.out(cog_samples.org_sample("index_first")) ]]]
 #+begin_src console
-$ ljos-consensus settle --ballots '[{"agent":"alice","choice":"ship"},{"agent":"bob","choice":"hold"}]' | jq -c
-{"options":["hold","ship"],"shares":[0.5,0.5],"rounds":1,"settled":false,"converged":true,"residual":0.0,"engine":"degroot-fj","polarization":0.0,"disagreement":0.0,"agents":["alice","bob"],"influence":[0.5,0.5],"effective_voters":2.0,"margin":0.0,"tie":true}
+$ ljos-consensus settle --ballots '[{"agent":"alice","choice":"ship"},{"agent":"bob","choice":"hold"}]' | jq -c '{options, shares, settled}'
+{"options":["hold","ship"],"shares":[0.5,0.5],"settled":false}
 #+end_src
 # [[[end]]]
 
-Two equal votes are a tie: =settled= is false and =tie= is true.
-The shares are still half and half.
-The [[file:getting-started.org][tutorial]] adds trust, then an anchor.
-The seat verb is =ljos consensus=.
+Two equal votes are a tie: =settled= is false, and the shares are half and
+half. In the [[file:getting-started.org][tutorial]] two voters outnumber a third, and trust turns the answer
+around.
+
+* What it does
+
+=ljos-consensus= reads ballots and trust rows as JSON. A trust row says who
+listens to whom, and how much. Each round moves every voter toward the voters
+it trusts. Where that stops is the group's position, and the program prints
+the share each option has there. It can also write the same input for [[https://github.com/seldon-code/seldon][Seldon]], a
+program that simulates how opinions spread, and read the result.
+
+=cargo-binstall= downloads the released program for Linux and macOS. In a
+checkout of the repository, =cargo install --locked --path .= builds it.
 
 #+begin_export rst
 .. toctree::
