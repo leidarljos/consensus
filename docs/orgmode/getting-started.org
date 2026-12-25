@@ -5,30 +5,30 @@ Three voters, two options, and a trust graph that changes the answer.
 
 * 0. Install
 
-From this checkout:
-
-#+begin_src console
-$ cargo install --locked --path .
-$ ljos-consensus --help
-#+end_src
-
-Cargo puts the binary in =~/.cargo/bin=. Add that directory to =PATH=
-when the shell cannot find =ljos-consensus=. =--version= matches =version=
-in =Cargo.toml=.
-
-The crates.io release needs cargo-binstall, which is not a cargo built-in:
+=cargo-binstall= downloads the released program, already built, for Linux
+and macOS:
 
 #+begin_src console
 $ cargo install --locked cargo-binstall
 $ cargo binstall --locked ljos-consensus
 #+end_src
 
-That fetches the current crates.io release. The release can be a different
-version from this checkout, so =--version= may not match these pages.
-The name =consensus= is already a Bitcoin crate, which is why this one is
-=ljos-consensus=. =ljos-consensus --help= lists the commands.
-=ljos-consensus --help settle= prints that command's flags, the same page
-as =ljos-consensus settle --help=.
+In a checkout of the repository, =cargo install --locked --path .= builds the
+program from source instead. A checkout can be newer than the release.
+
+Cargo puts the program in =~/.cargo/bin=. Add that directory to =PATH= when
+the shell cannot find =ljos-consensus=. The version these pages show is:
+
+# [[[cog cog.out(cog_samples.org_sample("getting_started_version")) ]]]
+#+begin_src console
+$ ljos-consensus --version
+ljos-consensus 0.12.0
+#+end_src
+# [[[end]]]
+
+=ljos-consensus --help= lists the commands, and =ljos-consensus settle --help=
+lists the flags of one. The name =consensus= is already a Bitcoin crate, which
+is why this one is =ljos-consensus=.
 
 * 1. Settle with equal trust
 
@@ -158,23 +158,50 @@ report where the group's weight ended up.
 
 * 4. Read ballots from a tracker
 
+An issue in [[https://vissue.rgoswami.me][vissue]], an issue tracker, can hold the ballots. A voter casts one with
+=vissue vote proj-1a2b --for ship=. Here the same three have voted, and =jq=
+picks the fields to show:
+
+# [[[cog cog.out(cog_samples.org_sample("getting_started_issue")) ]]]
 #+begin_src console
-$ ljos-consensus settle --issue proj-1a2b
+$ vissue vote proj-1a2b --json | jq -c '.[] | {agent, choice}'
+{"agent":"alice","choice":"ship"}
+{"agent":"bob","choice":"ship"}
+{"agent":"carol","choice":"hold"}
+$ ljos-consensus settle --issue proj-1a2b | jq -c '{options, shares, settled}'
+{"options":["hold","ship"],"shares":[0.3333333333333333,0.6666666666666666],"settled":true}
 #+end_src
+# [[[end]]]
 
-Runs =vissue vote proj-1a2b --json= and settles those ballots. The seat's
-=ljos consensus= adds the pack's trust rows to this call.
+=--issue= asks =vissue=, which has to be on =PATH=, for those ballots and
+settles them, so the answer is the one from step 1. =--trust= and
+=--susceptibility= work as before.
 
-* 5. Hand the same inputs to seldon
+* 5. Hand the same inputs to Seldon
 
+[[https://github.com/seldon-code/seldon][Seldon]] simulates how opinions spread on a network. =--seldon= writes the
+ballots and the trust rows of step 2 as its input files:
+
+# [[[cog cog.out(cog_samples.org_sample("getting_started_seldon")) ]]]
 #+begin_src console
 $ ljos-consensus settle --ballots '[{"agent":"alice","choice":"ship"},{"agent":"bob","choice":"ship"},{"agent":"carol","choice":"hold"}]' --trust '[["alice","carol",1.0],["bob","carol",1.0],["carol","carol",4.0],["carol","alice",1.0]]' --seldon --out run/
+seldon not on PATH; run: seldon run/config.toml -o run/ -n run/network.txt -a run/opinions.txt
+$ cat run/opinions.txt
+# idx_agent, opinion
+# agent 0 alice
+# agent 1 bob
+# agent 2 carol
+# option 0 hold
+# option 1 ship
+0, 1
+1, 1
+2, 0
 #+end_src
+# [[[end]]]
 
 =--out= names the directory for =config.toml=, =network.txt= and
 =opinions.txt=. Without =--out=, nothing is written and the line says to
-pass =--out DIR=. When =seldon= is not on =PATH= and =--out= is set, the
-files are still written and the command that runs them is printed. With
-=seldon= on =PATH=, the final opinions are parsed back into the same JSON
-shape. The parse path does not print a residual. The discrete settle is
-the same command without =--seldon=.
+pass =--out DIR=. When =seldon= is not on =PATH=, as here, the files are
+still written and the command that runs them is printed. With =seldon= on
+=PATH= it runs, and its final opinions are printed in the same JSON shape.
+=residual= is 0 there, since Seldon reports none.

@@ -37,6 +37,8 @@ cog --check @cogfiles.txt
 ```
 
 Regenerate with `cog -r @cogfiles.txt`.
+The samples run the release binary in an empty directory.
+They need `jq`, and the ones that read a tracker issue need `vissue`, at the release `version.yml` pins.
 The only hand-written version is `version` in `Cargo.toml`.
 
 ## Changelog

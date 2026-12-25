@@ -6,7 +6,8 @@ sample's commands and cog writes the transcript under the marker, so a page
 that shows something else than the binary prints fails ``cog --check``.
 
 Usage, from the repository root, after ``pip install cogapp`` (the ``cog``
-distribution). The samples that read one field use ``jq``.
+distribution). The samples that read one field use ``jq``, and those that read
+an issue use ``vissue``, at the version ``.github/workflows/version.yml`` pins.
 
     python3 scripts/cog_samples.py           # rewrite the samples in place
     python3 scripts/cog_samples.py --check   # fail if a sample would change
@@ -31,8 +32,9 @@ ROOT = Path(__file__).resolve().parent.parent
 BIN_NAME = "ljos-consensus"
 
 # What a sample may call besides it. Nothing else is on its PATH, so a
-# program installed on the host cannot change what a page shows.
-TOOLS = ("bash", "cat", "jq")
+# program installed on the host cannot change what a page shows. vissue is
+# the tracker whose ballots ``--issue`` reads.
+TOOLS = ("bash", "cat", "jq", "vissue")
 
 # Alice ships, Bob holds: the first-minute pair. Two equal votes, so the
 # settle is a tie.
@@ -56,6 +58,21 @@ WRITE_PANEL = f"echo {PANEL} > ballots.json"
 FROM_FILE = "ljos-consensus settle --ballots - < ballots.json"
 ROWS = """'[["alice","carol",0.9],{"from":"carol","to":"alice","weight":0.5}]'"""
 
+# The fields that say what a settle answered. The rest of the object is on
+# the getting-started page.
+ANSWER = "jq -c '{options, shares, settled}'"
+
+# The panel once more, as votes on an issue. The scratch tracker is told the
+# issue's id, which it would otherwise make up, so every run shows this one.
+ISSUE = "proj-1a2b"
+CAST_ON_ISSUE = (
+    "vissue init --project proj --no-keygen",
+    f'vissue create --project proj --id {ISSUE} "Ship the release?"',
+    f"VISSUE_AGENT=alice vissue vote {ISSUE} --for ship",
+    f"VISSUE_AGENT=bob vissue vote {ISSUE} --for ship",
+    f"VISSUE_AGENT=carol vissue vote {ISSUE} --for hold",
+)
+
 
 class Sample(NamedTuple):
     """The commands a page shows, those an earlier block of it showed, and
@@ -68,6 +85,8 @@ class Sample(NamedTuple):
 
 SAMPLES = {
     "readme_first": Sample((f"ljos-consensus settle --ballots {PAIR} | jq -c",)),
+    "index_first": Sample((f"ljos-consensus settle --ballots {PAIR} | {ANSWER}",)),
+    "getting_started_version": Sample(("ljos-consensus --version",)),
     "getting_started_equal": Sample((f"ljos-consensus settle --ballots {PANEL}",)),
     "getting_started_trust": Sample(
         (f"ljos-consensus settle --ballots {PANEL} --trust {TRUST}",)
@@ -77,6 +96,19 @@ SAMPLES = {
     "getting_started_anchor": Sample(
         (
             f"ljos-consensus settle --ballots {PANEL} --trust {TRUST} --susceptibility 0.5",
+        )
+    ),
+    "getting_started_issue": Sample(
+        (
+            f"vissue vote {ISSUE} --json | jq -c '.[] | {{agent, choice}}'",
+            f"ljos-consensus settle --issue {ISSUE} | {ANSWER}",
+        ),
+        before=CAST_ON_ISSUE,
+    ),
+    "getting_started_seldon": Sample(
+        (
+            f"ljos-consensus settle --ballots {PANEL} --trust {TRUST} --seldon --out run/",
+            "cat run/opinions.txt",
         )
     ),
     "reference_settle_help": Sample(("ljos-consensus settle --help",)),
@@ -89,8 +121,9 @@ SAMPLES = {
         ),
         status=1,
     ),
-    "howto_ballots": Sample(
-        (WRITE_PANEL, f"{FROM_FILE} | jq -c '{{options, shares, settled}}'")
+    "howto_ballots": Sample((WRITE_PANEL, f"{FROM_FILE} | {ANSWER}")),
+    "howto_issue": Sample(
+        (f"ljos-consensus settle --issue {ISSUE} | {ANSWER}",), before=CAST_ON_ISSUE
     ),
     "howto_rows": Sample(
         (f"{FROM_FILE} --trust {ROWS} | jq -c '{{options, shares, influence}}'",),

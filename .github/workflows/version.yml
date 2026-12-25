@@ -19,6 +19,22 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
+      # The tracker samples read their ballots from an issue, through vissue.
+      # The digest is the one GitHub lists for the archive of that release.
+      - name: vissue
+        env:
+          VISSUE_VERSION: "0.29.1"
+          VISSUE_SHA256: 9a930ed0fbdc2bd8c20704a1ed911e31b66ba609e0823f813ddc94b73a430e44
+        run: |
+          set -euo pipefail
+          name="vissue-v$VISSUE_VERSION-x86_64-unknown-linux-gnu"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO --retry 5 --retry-all-errors \
+            "https://github.com/leidarljos/vissue/releases/download/v$VISSUE_VERSION/$name.tar.gz"
+          echo "$VISSUE_SHA256  $name.tar.gz" | sha256sum -c -
+          tar -xzf "$name.tar.gz"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/$name/vissue" --version
       # cogapp, not cocogitto: both install a command named cog. 3.6.0 is the
       # release the other leiðarljós crates check with, so the markers parse
       # the same way. Cargo.toml's package version is the only one written by

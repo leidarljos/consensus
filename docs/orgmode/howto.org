@@ -23,15 +23,20 @@ $ ljos-consensus settle --ballots - < ballots.json | jq -c '{options, shares, se
 
 * Take the ballots from a tracker issue
 
-#+begin_src console
-$ ljos-consensus settle --issue proj-1a2b
-$ ljos consensus proj-1a2b
-#+end_src
+An issue in [[https://vissue.rgoswami.me][vissue]], an issue tracker, can hold the ballots. Each voter casts one
+with =vissue vote ID --for CHOICE=. On =proj-1a2b= the same three have voted:
 
-The first reads the issue's votes from the tracker and prints the same object
-as above. The second is the seat's verb. It also reads the live =trust= atoms
-from the pack and passes them as =--trust=, here and to the tracker's own
-=consensus= verb, so the two settles weigh one graph.
+# [[[cog cog.out(cog_samples.org_sample("howto_issue")) ]]]
+#+begin_src console
+$ ljos-consensus settle --issue proj-1a2b | jq -c '{options, shares, settled}'
+{"options":["hold","ship"],"shares":[0.3333333333333333,0.6666666666666666],"settled":true}
+#+end_src
+# [[[end]]]
+
+=vissue= has to be on =PATH=. =--trust= and the other flags work as they do
+with =--ballots=. The [[https://leidarljos.github.io][ljos]] command =ljos consensus proj-1a2b= makes this call with
+the trust rows its memory holds. It passes the same rows to the tracker's own
+=consensus= command, so both weigh one graph.
 
 * Feed trust rows from anywhere
 
@@ -46,7 +51,7 @@ $ ljos-consensus settle --ballots - < ballots.json --trust '[["alice","carol",0.
 
 A row from a voter to itself sets its self weight. A voter with no row of its
 own listens to everyone equally, itself included, as the tracker's default
-does. =influence= is each voter's social power over the result.
+does. =influence= says how much each ballot weighs in the result.
 
 * Anchor the voters
 
@@ -87,6 +92,9 @@ $ ljos-consensus surprising --ballots - < ballots.json --predictions '[{"agent":
 
 * Cross-check with Seldon
 
+[[https://github.com/seldon-code/seldon][Seldon]] is a separate program that simulates how opinions spread on a network.
+=--seldon= writes the same ballots and rows as its input files:
+
 # [[[cog cog.out(cog_samples.org_sample("howto_seldon")) ]]]
 #+begin_src console
 $ ljos-consensus settle --ballots - < ballots.json --trust '[["alice","carol",0.9],{"from":"carol","to":"alice","weight":0.5}]' --seldon --out run/
@@ -106,4 +114,5 @@ $ cat run/network.txt
 =opinions.txt=. Without it nothing is written, and the line says to pass
 =--out DIR=. When =seldon= is not on =PATH=, the files are still written and
 the command that runs them is printed, as here. With =seldon= on =PATH= its
-final opinions are read back into the same JSON shape, which has no residual.
+final opinions are read back into the same JSON shape. =residual= is 0 there,
+since Seldon reports none.
