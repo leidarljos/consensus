@@ -22,7 +22,7 @@ cargo test --locked
 
 ## Licenses
 
-`deny.yml` installs cargo-deny 0.20.2 and runs:
+The shared policy workflow, `policy.yml`, runs:
 
 ```
 cargo deny check
