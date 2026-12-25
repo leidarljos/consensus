@@ -16,7 +16,7 @@ Docs: https://leidarljos.github.io/consensus/
 | [Explanation](https://leidarljos.github.io/consensus/explanation.html) | Why weigh, and when a count is wrong |
 | [Derivation](https://leidarljos.github.io/consensus/derivation.html) | Where the tolerance and the round cap come from |
 
-The seat that settles through this crate is documented at https://leidarljos.github.io.
+`ljos`, the command that settles the votes on a ticket with this program: https://leidarljos.github.io.
 
 ## Install
 
