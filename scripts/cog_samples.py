@@ -58,10 +58,12 @@ ROWS = """'[["alice","carol",0.9],{"from":"carol","to":"alice","weight":0.5}]'""
 
 
 class Sample(NamedTuple):
-    """The commands a page shows, and those an earlier block of it showed."""
+    """The commands a page shows, those an earlier block of it showed, and
+    the exit status that the shown ones have."""
 
     shown: tuple[str, ...]
     before: tuple[str, ...] = ()
+    status: int = 0
 
 
 SAMPLES = {
@@ -78,6 +80,15 @@ SAMPLES = {
         )
     ),
     "reference_settle_help": Sample(("ljos-consensus settle --help",)),
+    "reference_refusals": Sample(
+        (
+            """ljos-consensus settle --ballots '[{"agent":"alice","choice":"ship"},"""
+            """{"agent":"alice","choice":"hold"}]'""",
+            f"ljos-consensus settle --ballots {PAIR} --trust "
+            """'[["alice","bob",-1]]'""",
+        ),
+        status=1,
+    ),
     "howto_ballots": Sample(
         (WRITE_PANEL, f"{FROM_FILE} | jq -c '{{options, shares, settled}}'")
     ),
@@ -158,7 +169,7 @@ def transcript(name: str) -> str:
                 stderr=subprocess.STDOUT,
                 text=True,
             )
-            if done.returncode != 0:
+            if done.returncode != (sample.status if command in sample.shown else 0):
                 raise SystemExit(f"{command!r} exited {done.returncode}\n{done.stdout}")
             if command in sample.shown:
                 shown += f"$ {command}\n{done.stdout}"

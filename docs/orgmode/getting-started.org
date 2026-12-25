@@ -32,17 +32,7 @@ as =ljos-consensus settle --help=.
 
 * 1. Settle with equal trust
 
-# [[[cog
-# import pathlib, sys
-# _root = pathlib.Path.cwd()
-# while not (_root / "scripts" / "cog_samples.py").is_file():
-#     if _root.parent == _root:
-#         raise SystemExit("cog_samples.py: run from the consensus checkout")
-#     _root = _root.parent
-# sys.path.insert(0, str(_root / "scripts"))
-# import cog_samples
-# cog.out(cog_samples.org_sample("getting_started_equal"))
-# ]]]
+# [[[cog cog.out(cog_samples.org_sample("getting_started_equal")) ]]]
 #+begin_src console
 $ ljos-consensus settle --ballots '[{"agent":"alice","choice":"ship"},{"agent":"bob","choice":"ship"},{"agent":"carol","choice":"hold"}]'
 {
@@ -84,17 +74,7 @@ the difference from a count shows once rows or anchors exist.
 
 * 2. Add trust
 
-# [[[cog
-# import pathlib, sys
-# _root = pathlib.Path.cwd()
-# while not (_root / "scripts" / "cog_samples.py").is_file():
-#     if _root.parent == _root:
-#         raise SystemExit("cog_samples.py: run from the consensus checkout")
-#     _root = _root.parent
-# sys.path.insert(0, str(_root / "scripts"))
-# import cog_samples
-# cog.out(cog_samples.org_sample("getting_started_trust"))
-# ]]]
+# [[[cog cog.out(cog_samples.org_sample("getting_started_trust")) ]]]
 #+begin_src console
 $ ljos-consensus settle --ballots '[{"agent":"alice","choice":"ship"},{"agent":"bob","choice":"ship"},{"agent":"carol","choice":"hold"}]' --trust '[["alice","carol",1.0],["bob","carol",1.0],["carol","carol",4.0],["carol","alice",1.0]]'
 {
@@ -136,17 +116,7 @@ one over alice. The shares move off the tally and toward carol's =hold=.
 
 * 3. Anchor the voters
 
-# [[[cog
-# import pathlib, sys
-# _root = pathlib.Path.cwd()
-# while not (_root / "scripts" / "cog_samples.py").is_file():
-#     if _root.parent == _root:
-#         raise SystemExit("cog_samples.py: run from the consensus checkout")
-#     _root = _root.parent
-# sys.path.insert(0, str(_root / "scripts"))
-# import cog_samples
-# cog.out(cog_samples.org_sample("getting_started_anchor"))
-# ]]]
+# [[[cog cog.out(cog_samples.org_sample("getting_started_anchor")) ]]]
 #+begin_src console
 $ ljos-consensus settle --ballots '[{"agent":"alice","choice":"ship"},{"agent":"bob","choice":"ship"},{"agent":"carol","choice":"hold"}]' --trust '[["alice","carol",1.0],["bob","carol",1.0],["carol","carol",4.0],["carol","alice",1.0]]' --susceptibility 0.5
 {
