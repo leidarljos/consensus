@@ -132,7 +132,6 @@ $RECYCLE.BIN/
 # Windows shortcuts
 *.lnk
 
-!.leakguard.toml
 .venv-docs/
 docs/build/
 # One page per docs/orgmode/*.org, written by docs/scripts/export_org_to_rst.sh.
