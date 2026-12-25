@@ -18,8 +18,8 @@ $ ljos-consensus settle --ballots - < ballots.json | jq -c '{options, shares, se
 #+end_src
 # [[[end]]]
 
-=settled= is false when the leading options are tied or the round budget ran
-out. =converged= is false when the budget ran out.
+=settled= is false when the leading options are tied or the budget ran out.
+=converged= is false when the budget ran out.
 
 * Take the ballots from a tracker issue
 
