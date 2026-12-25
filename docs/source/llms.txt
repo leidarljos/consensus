@@ -1,10 +1,18 @@
 # consensus
 
-> Weighted DeGroot and Seldon consensus engine with Lean 4 formal proofs.
+> Who agrees, weighted by who listens to whom? ljos-consensus reads ballots and trust rows as JSON and prints the share of each option, by DeGroot's model or by Friedkin and Johnsen's.
 
 Repository: https://github.com/leidarljos/consensus
 Documentation: https://leidarljos.github.io/consensus/
 
+## Documentation
+
+- [Getting started](https://leidarljos.github.io/consensus/getting-started.html)
+- [How-to](https://leidarljos.github.io/consensus/howto.html)
+- [Reference](https://leidarljos.github.io/consensus/reference.html)
+- [Explanation](https://leidarljos.github.io/consensus/explanation.html)
+- [Derivation](https://leidarljos.github.io/consensus/derivation.html)
+
 ## Optional
 
-- [Full technical overview](https://leidarljos.github.io/consensus/llms-full.txt)
+- [Every page above as one text](https://leidarljos.github.io/consensus/llms-full.txt)
