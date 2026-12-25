@@ -3,8 +3,8 @@
 
 Where the settle's guarantees come from: the closed form the iteration
 solves for, the round count that follows from it, the floating-point
-budget the stopping rule respects, the proof assistant the statements
-mirror, and the social science behind the models. The
+budget the stopping rule respects, the statements that Lean checks, and
+the social science behind the models. The
 [[file:explanation.org][explanation]] says what each model means; this
 page shows why the code may claim what it claims.
 
@@ -43,8 +43,8 @@ contraction (=s_i = 1= everywhere, pure DeGroot), the function returns
 nothing: there is no round count to guarantee, convergence is asymptotic
 under Berger's closed-group conditions
 (doi:10.1080/01621459.1981.10477662), and the iteration budget
-(=max_iter=) decides. That =None= is the honest boundary between what is
-proved and what is budgeted. =ljos-consensus rounds= prints the bound
+(=max_iter=) decides. That =None= separates the panels with a guarantee
+from those with a budget. =ljos-consensus rounds= prints the bound
 and the count for a named panel, or the null count with its reason.
 
 * The floating-point budget
@@ -62,34 +62,33 @@ buy, of the order of the squared gradient, is below the energy's own
 rounding, no line search can accept a step, and the point is as settled
 as the arithmetic allows. That floor is the part of the routine a
 Sollya-style error analysis justifies: bound the rounding of the energy
-and its gradient, and the stopping test falls out. The interval half is
-done: =scripts/verify_fj.py= replays an anchored settle in
-outward-rounded intervals (=mpmath.iv=, the same rounding discipline
-Sollya certifies) and shows the float stop and the closed form both lie
-in an enclosure 5e-16 wide, so stopping at =tol= 1e-9 is far above the
-rounding floor. What remains open is the certificate for the compiled
-Rust evaluation order rather than the script's: a Sollya proof over the
-emitted floating-point operations. Until then the claim is the
-enclosure, not the certificate, and the page says so.
+and its gradient, and the stopping test falls out.
 
-* The Lean correspondence
+=scripts/verify_fj.py= replays an anchored settle in outward-rounded
+intervals (=mpmath.iv=, the same rounding discipline Sollya certifies)
+and shows the float stop and the closed form both lie in an enclosure
+5e-16 wide, so stopping at =tol= 1e-9 is far above the rounding floor.
+The enclosure holds for the order of operations in the script, not for
+the order in the compiled program.
 
-The statements above mirror lemmas available in Lean's Mathlib, and new
-proof work should target them rather than restating them:
+* What Lean checks
 
-| On this page | In Mathlib |
+=derive/lean= states these results in Lean 4 over Mathlib, its library of
+mathematics. =lake build= in that directory checks them:
+
+| On this page | In =derive/lean= |
 |---+---|
-| =W= is row-stochastic; rows of distributions stay rows of distributions | =Matrix.IsStochastic= and the simplex lemmas around it |
-| the sup norm never grows under a stochastic row | operator-norm lemmas for stochastic matrices |
-| the anchored map is a contraction with factor =max s_i= below one | the Banach fixed-point theorem (=ContractingWith.fixedPoint=) |
-| the Neumann series gives the closed form | =NormedRing.iinvmul= / geometric-series lemmas |
-| EigenTrust standing is the principal eigenvector pulled toward pre-trust | Perron-Frobenius for nonnegative matrices |
+| rows of distributions stay rows of distributions, and the shares sum to one | =fjStepRows_onSimplex=, =shares_sum_one= |
+| the sup norm never grows under a stochastic row | =row_average_le= |
+| the anchored map is a contraction with factor =max s_i= below one | =fjStep_contracting= |
+| it has one fixed point, which the iteration reaches from any start | =settle_unique=, =iterate_tendsto_settle= |
+| after a step, the fixed point lies within =q / (1 - q)= times the length of that step | =fjStep_aposteriori= |
 
-Nothing here is a verified proof yet: the table is a map of where the
-proofs would land, so a future formalisation starts from named lemmas
-rather than from prose. The code's part is to keep the statements
-proof-shaped: pure functions over explicit matrices, bounds returned as
-values, and the unproved case (=None=) distinguished from the proved one.
+Lean checks neither the Neumann series behind the closed form, whose limit
+=scripts/verify_fj.py= checks in SymPy, nor EigenTrust's standing as the
+principal eigenvector pulled toward pre-trust. The code keeps the shape of
+the statements: pure functions over explicit matrices, bounds returned as
+values, and =None= where no bound holds.
 
 * What the social science adds
 
@@ -127,7 +126,7 @@ unit tests: =cargo test contraction= holds the anchored settle inside
 the round count the bound predicts. The full derivation is checked
 outside Rust too: =python3 scripts/verify_fj.py= (SymPy; =pip install
 sympy=) verifies the exact rational fixed point, the Neumann-series
-limit, the per-round contraction, the round-count prediction, and the
-shipped =ljos-consensus= binary's agreement with the closed form over
-eight random panels, and =.github/workflows/derive.yml= runs it with
+limit, the per-round contraction, the round-count prediction, and that the
+built =ljos-consensus= agrees with the closed form over eight random
+panels, and =.github/workflows/derive.yml= runs it with
 =cargo test= when the library, the derivation, or the script changes.

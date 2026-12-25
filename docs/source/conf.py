@@ -73,10 +73,13 @@ html_context = {
         "derivation": (
             "Where the settle's guarantees come from: the closed form the iteration "
             "solves for, the round count that follows from it, the floating-point "
-            "budget the stopping rule respects, the proof assistant the statements "
-            "mirror, and the social science behind the models."
+            "budget the stopping rule respects, the statements that Lean checks, and "
+            "the social science behind the models."
         ),
-        "seat": "This crate is one habitat. The seat that sits on it is ljos.",
+        "seat": (
+            "A seat is one person or agent at work on one machine, with its memory "
+            "and its tasks. ljos is the command for a seat."
+        ),
         "search": "Search the consensus documentation.",
         "genindex": "Index of the consensus documentation.",
     },
