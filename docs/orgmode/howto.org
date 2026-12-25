@@ -1,58 +1,109 @@
 #+title: How-to
 #+options: toc:nil num:nil
 
-* Settle the tracker's ballots under the pack's rows
+The first task writes three ballots to a file, and the later ones read it.
+=jq= picks the fields each task is about; [[file:getting-started.org][getting
+started]] shows the whole answer.
 
-The seat does this in one verb:
+* Settle ballots you already have
+
+A ballot is one =agent= and one =choice=. =--ballots= takes the JSON itself, or
+=-= to read it from standard input:
+
+# [[[cog cog.out(cog_samples.org_sample("howto_ballots")) ]]]
+#+begin_src console
+$ echo '[{"agent":"alice","choice":"ship"},{"agent":"bob","choice":"ship"},{"agent":"carol","choice":"hold"}]' > ballots.json
+$ ljos-consensus settle --ballots - < ballots.json | jq -c '{options, shares, settled}'
+{"options":["hold","ship"],"shares":[0.3333333333333333,0.6666666666666666],"settled":true}
+#+end_src
+# [[[end]]]
+
+=settled= is false when the leading options are tied or the round budget ran
+out. =converged= is false when the budget ran out.
+
+* Take the ballots from a tracker issue
 
 #+begin_src console
+$ ljos-consensus settle --issue proj-1a2b
 $ ljos consensus proj-1a2b
 #+end_src
 
-It reads the live =trust= atoms from the pack and passes them as =--trust=
-to this crate and to the tracker's own =consensus= verb. The two settles
-weigh one graph.
+The first reads the issue's votes from the tracker and prints the same object
+as above. The second is the seat's verb. It also reads the live =trust= atoms
+from the pack and passes them as =--trust=, here and to the tracker's own
+=consensus= verb, so the two settles weigh one graph.
 
-* Feed rows from anywhere
+* Feed trust rows from anywhere
 
-Rows are JSON, tuples or objects:
+A row says who listens to whom, and how much. Rows are JSON, tuples or objects:
 
-#+begin_src text
-$ ljos-consensus settle --issue proj-1a2b --trust '[["alice","carol",0.9],{"from":"carol","to":"alice","weight":0.5}]'
+# [[[cog cog.out(cog_samples.org_sample("howto_rows")) ]]]
+#+begin_src console
+$ ljos-consensus settle --ballots - < ballots.json --trust '[["alice","carol",0.9],{"from":"carol","to":"alice","weight":0.5}]' | jq -c '{options, shares, influence}'
+{"options":["hold","ship"],"shares":[0.6428571404603377,0.3571428595396623],"influence":[0.35714285714285715,0.0,0.6428571428571428]}
 #+end_src
+# [[[end]]]
 
-A row from a voter to itself sets its self weight; a voter with no row of
-its own listens to everyone equally, itself included, as the tracker's
-default does.
+A row from a voter to itself sets its self weight. A voter with no row of its
+own listens to everyone equally, itself included, as the tracker's default
+does. =influence= is each voter's social power over the result.
 
 * Anchor the voters
 
+# [[[cog cog.out(cog_samples.org_sample("howto_anchor")) ]]]
 #+begin_src console
-$ ljos-consensus settle --issue proj-1a2b --susceptibility 0.7
+$ ljos-consensus settle --ballots - < ballots.json --trust '[["alice","carol",0.9],{"from":"carol","to":"alice","weight":0.5}]' --susceptibility 0.7 | jq -c '{shares, polarization, settled}'
+{"shares":[0.521739130167624,0.47826086983237603],"polarization":0.16349716496304129,"settled":true}
 #+end_src
+# [[[end]]]
 
-Below one, each voter keeps a share of its own ballot. The run always
-settles; the shares report where the group's weight ended up.
+Below one, each voter keeps a share of its own ballot. The run always settles,
+and =polarization= says how far apart the voters still are.
 
 * Read the answer in a script
 
+# [[[cog cog.out(cog_samples.org_sample("howto_script")) ]]]
 #+begin_src console
-$ ljos-consensus settle --issue proj-1a2b | jq -r '.options[.shares | index(max)]'
+$ ljos-consensus settle --ballots - < ballots.json --trust '[["alice","carol",0.9],{"from":"carol","to":"alice","weight":0.5}]' | jq -r '.options[.shares | index(max)]'
+hold
 #+end_src
+# [[[end]]]
 
-=settled= is false when the leading options are tied or the budget ran
-out. =converged= is false when the budget ran out. =engine= says which
-model answered.
+Read =settled= first when a tie must not pass for an answer. =engine= says
+which model answered.
+
+* Ask for the surprisingly popular answer
+
+Each voter also forecasts what the others will say. The answer is the option
+whose share most exceeds its forecast, which can be the one that lost the
+count:
+
+# [[[cog cog.out(cog_samples.org_sample("howto_surprising")) ]]]
+#+begin_src console
+$ ljos-consensus surprising --ballots - < ballots.json --predictions '[{"agent":"alice","expect":"ship"},{"agent":"bob","expect":"ship"},{"agent":"carol","expect":"ship"}]' | jq -c '{options, surprise, answer}'
+{"options":["hold","ship"],"surprise":[0.3333333333333333,-0.33333333333333337],"answer":"hold"}
+#+end_src
+# [[[end]]]
 
 * Cross-check with Seldon
 
+# [[[cog cog.out(cog_samples.org_sample("howto_seldon")) ]]]
 #+begin_src console
-$ ljos-consensus settle --issue proj-1a2b --seldon --out run/
+$ ljos-consensus settle --ballots - < ballots.json --trust '[["alice","carol",0.9],{"from":"carol","to":"alice","weight":0.5}]' --seldon --out run/
+seldon not on PATH; run: seldon run/config.toml -o run/ -n run/network.txt -a run/opinions.txt
+$ cat run/network.txt
+# idx_agent,n_neighbors_in,indices_neighbors_in[...],weights_in[...]
+# agent 0 alice
+# agent 1 bob
+# agent 2 carol
+0, 2, 0, 2, 0.35714285714285715, 0.6428571428571429
+1, 3, 0, 1, 2, 0.3333333333333333, 0.3333333333333333, 0.3333333333333333
+2, 2, 0, 2, 0.5, 0.5
 #+end_src
+# [[[end]]]
 
 =--out= names the directory for =config.toml=, =network.txt= and
-=opinions.txt=. Without =--out=, nothing is written and the line says to
-pass =--out DIR=. When =seldon= is not on =PATH= and =--out= is set, the
-files are still written and the command that runs them is printed. The
-parse path does not print a residual. The discrete settle is the same
-command without =--seldon=.
+=opinions.txt=. Without it nothing is written, and the line says to pass
+=--out DIR=. When =seldon= is not on =PATH=, the files are still written and
+the command that runs them is printed, as here. With =seldon= on =PATH= its
+final opinions are read back into the same JSON shape, which has no residual.
