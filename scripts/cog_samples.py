@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
 """Write the documented samples from the binary, and the flag list from --help.
 
-The first-minute line and the getting-started transcripts used to be typed
-by hand, and the reference kept its own flag table. Both drift: a tie is
-now ``settled: false`` and the flags in ``--help`` are the ones the binary
-actually accepts. This module runs those commands and returns the
-transcript. Cog calls it from the markers in the docs and writes the
-stdout back, so a later edit to the sample fails ``cog --check --diff``.
+A page asks for a sample by name in a cog marker. This module runs the
+sample's commands and cog writes the transcript under the marker, so a page
+that shows something else than the binary prints fails ``cog --check``.
 
 Usage, from the repository root, after ``pip install cogapp`` (the ``cog``
-distribution). ``jq`` is required for the one sample whose command pipes
-through ``jq -c``.
+distribution). The samples that read one field use ``jq``.
 
     python3 scripts/cog_samples.py           # rewrite the samples in place
     python3 scripts/cog_samples.py --check   # fail if a sample would change
@@ -18,14 +14,14 @@ through ``jq -c``.
 
 from __future__ import annotations
 
+import functools
 import os
-import re
-import shlex
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -34,85 +30,87 @@ ROOT = Path(__file__).resolve().parent.parent
 # page tells a reader to run.
 BIN_NAME = "ljos-consensus"
 
+# What a sample may call besides it. Nothing else is on its PATH, so a
+# program installed on the host cannot change what a page shows.
+TOOLS = ("bash", "cat", "jq")
+
 # Alice ships, Bob holds: the first-minute pair. Two equal votes, so the
 # settle is a tie.
-README_BALLOTS = '[{"agent":"alice","choice":"ship"},{"agent":"bob","choice":"hold"}]'
+PAIR = """'[{"agent":"alice","choice":"ship"},{"agent":"bob","choice":"hold"}]'"""
 
 # Two ship, one hold: the panel the getting-started page walks through.
-TUTORIAL_BALLOTS = (
-    '[{"agent":"alice","choice":"ship"},{"agent":"bob","choice":"ship"},'
-    '{"agent":"carol","choice":"hold"}]'
+PANEL = (
+    """'[{"agent":"alice","choice":"ship"},{"agent":"bob","choice":"ship"},"""
+    """{"agent":"carol","choice":"hold"}]'"""
 )
 
 # Alice and Bob each name Carol at 1. Carol names herself at 4 and Alice
-# at 1. Those are the rows that page already uses.
-TUTORIAL_TRUST = (
-    '[["alice","carol",1.0],["bob","carol",1.0],'
-    '["carol","carol",4.0],["carol","alice",1.0]]'
+# at 1.
+TRUST = (
+    """'[["alice","carol",1.0],["bob","carol",1.0],"""
+    """["carol","carol",4.0],["carol","alice",1.0]]'"""
 )
 
-# The anchor the getting-started page uses: below 1, each voter keeps
-# part of the ballot they cast. One half is that page's example.
-TUTORIAL_ANCHOR = "0.5"
-
-# A shell token with nothing for a shell to expand. Anything else is
-# single-quoted the way the samples have always written JSON.
-_BARE = re.compile(r"[A-Za-z0-9_./:=@+-]+")
-
-# Cog treats a line containing one of these as a marker. A sample that
-# printed one would swallow the rest of the file on the next run.
-_MARKERS = ("[[[cog", "[[[end]]]")
+# The how-to keeps the panel in a file, which its first task writes.
+WRITE_PANEL = f"echo {PANEL} > ballots.json"
+FROM_FILE = "ljos-consensus settle --ballots - < ballots.json"
+ROWS = """'[["alice","carol",0.9],{"from":"carol","to":"alice","weight":0.5}]'"""
 
 
-@dataclass(frozen=True)
-class Sample:
-    """One documented command.
+class Sample(NamedTuple):
+    """The commands a page shows, and those an earlier block of it showed."""
 
-    ``compact`` pipes stdout through ``jq -c``, and the transcript shows
-    that pipe. The first-minute block has always been that one line.
-    """
-
-    argv: tuple[str, ...]
-    compact: bool = False
+    shown: tuple[str, ...]
+    before: tuple[str, ...] = ()
 
 
-SAMPLES: dict[str, Sample] = {
-    "readme_first": Sample(("settle", "--ballots", README_BALLOTS), compact=True),
-    "getting_started_equal": Sample(("settle", "--ballots", TUTORIAL_BALLOTS)),
+SAMPLES = {
+    "readme_first": Sample((f"ljos-consensus settle --ballots {PAIR} | jq -c",)),
+    "getting_started_equal": Sample((f"ljos-consensus settle --ballots {PANEL}",)),
     "getting_started_trust": Sample(
-        ("settle", "--ballots", TUTORIAL_BALLOTS, "--trust", TUTORIAL_TRUST)
+        (f"ljos-consensus settle --ballots {PANEL} --trust {TRUST}",)
     ),
+    # Below 1, each voter keeps part of the ballot they cast. One half is
+    # that page's example.
     "getting_started_anchor": Sample(
         (
-            "settle",
-            "--ballots",
-            TUTORIAL_BALLOTS,
-            "--trust",
-            TUTORIAL_TRUST,
-            "--susceptibility",
-            TUTORIAL_ANCHOR,
+            f"ljos-consensus settle --ballots {PANEL} --trust {TRUST} --susceptibility 0.5",
         )
     ),
-    "reference_settle_help": Sample(("settle", "--help")),
+    "reference_settle_help": Sample(("ljos-consensus settle --help",)),
+    "howto_ballots": Sample(
+        (WRITE_PANEL, f"{FROM_FILE} | jq -c '{{options, shares, settled}}'")
+    ),
+    "howto_rows": Sample(
+        (f"{FROM_FILE} --trust {ROWS} | jq -c '{{options, shares, influence}}'",),
+        before=(WRITE_PANEL,),
+    ),
+    "howto_anchor": Sample(
+        (
+            f"{FROM_FILE} --trust {ROWS} --susceptibility 0.7 | jq -c '{{shares, polarization, settled}}'",
+        ),
+        before=(WRITE_PANEL,),
+    ),
+    "howto_script": Sample(
+        (f"{FROM_FILE} --trust {ROWS} | jq -r '.options[.shares | index(max)]'",),
+        before=(WRITE_PANEL,),
+    ),
+    "howto_surprising": Sample(
+        (
+            "ljos-consensus surprising --ballots - < ballots.json --predictions "
+            """'[{"agent":"alice","expect":"ship"},{"agent":"bob","expect":"ship"},"""
+            """{"agent":"carol","expect":"ship"}]' | jq -c '{options, surprise, answer}'""",
+        ),
+        before=(WRITE_PANEL,),
+    ),
+    "howto_seldon": Sample(
+        (f"{FROM_FILE} --trust {ROWS} --seldon --out run/", "cat run/network.txt"),
+        before=(WRITE_PANEL,),
+    ),
 }
 
-_BIN: Path | None = None
 
-
-def child_env() -> dict[str, str]:
-    """The environment a sample runs in.
-
-    Clap colors a terminal and writes plain text to a pipe. The committed
-    sample has to be the plain text, whichever way cog was started.
-    """
-    env = os.environ.copy()
-    env["NO_COLOR"] = "1"
-    env["CLICOLOR"] = "0"
-    env["CLICOLOR_FORCE"] = "0"
-    env["CARGO_TERM_COLOR"] = "never"
-    return env
-
-
+@functools.cache
 def binary() -> Path:
     """The release binary this checkout builds.
 
@@ -121,134 +119,73 @@ def binary() -> Path:
     ``LJOS_CONSENSUS`` overrides the path when a caller already has the
     binary to sample.
     """
-    global _BIN
-    if _BIN is not None:
-        return _BIN
-    override = os.environ.get("LJOS_CONSENSUS")
-    if override:
-        path = Path(override)
-        if not path.is_file():
-            raise SystemExit(f"LJOS_CONSENSUS={override} is not a file")
-        _BIN = path
-        return path
-    built = ROOT / "target" / "release" / BIN_NAME
-    proc = subprocess.run(
-        ["cargo", "build", "--release", "--bin", BIN_NAME],
-        cwd=ROOT,
-        check=False,
-        capture_output=True,
-        text=True,
-        env=child_env(),
-    )
-    if proc.returncode != 0:
-        raise SystemExit(proc.stderr or proc.stdout or "cargo build --release failed")
-    if not built.is_file():
-        raise SystemExit(f"cargo build --release did not write {built}")
-    _BIN = built
-    return built
-
-
-def invoke(argv: tuple[str, ...]) -> str:
-    proc = subprocess.run(
-        [str(binary()), *argv],
-        check=False,
-        capture_output=True,
-        text=True,
-        env=child_env(),
-    )
-    if proc.returncode != 0:
-        shown = " ".join(argv)
-        raise SystemExit(
-            f"{BIN_NAME} {shown} exited {proc.returncode}\n{proc.stderr}"
+    if override := os.environ.get("LJOS_CONSENSUS"):
+        path = Path(override).resolve()
+    else:
+        subprocess.run(
+            ["cargo", "build", "--quiet", "--release", "--bin", BIN_NAME],
+            cwd=ROOT,
+            check=True,
         )
-    return proc.stdout
+        path = ROOT / "target" / "release" / BIN_NAME
+    if not path.is_file():
+        raise SystemExit(f"{path} is not a file")
+    return path
 
 
-def jq_compact(text: str) -> str:
-    """``jq -c`` with no filter, which is what ``| jq -c`` runs."""
-    jq = shutil.which("jq")
-    if jq is None:
-        raise SystemExit("jq is required for the compact sample; install jq")
-    proc = subprocess.run(
-        [jq, "-c"],
-        input=text,
-        check=False,
-        capture_output=True,
-        text=True,
-        env=child_env(),
-    )
-    if proc.returncode != 0:
-        raise SystemExit(f"jq -c failed\n{proc.stderr}")
-    return proc.stdout
-
-
-def shell_token(text: str) -> str:
-    if _BARE.fullmatch(text):
-        return text
-    return shlex.quote(text)
-
-
-def command_line(spec: Sample) -> str:
-    parts = [BIN_NAME, *(shell_token(arg) for arg in spec.argv)]
-    shown = " ".join(parts)
-    if spec.compact:
-        shown += " | jq -c"
+@functools.cache
+def transcript(name: str) -> str:
+    """The commands of one sample and what they print, from an empty directory."""
+    with tempfile.TemporaryDirectory(prefix="consensus-samples-") as scratch:
+        programs, here = Path(scratch, "bin"), Path(scratch, "here")
+        programs.mkdir()
+        here.mkdir()
+        (programs / BIN_NAME).symlink_to(binary())
+        for tool in TOOLS:
+            if (found := shutil.which(tool)) is None:
+                raise SystemExit(f"the samples need {tool}")
+            (programs / tool).symlink_to(found)
+        shown = ""
+        sample = SAMPLES[name]
+        for command in sample.before + sample.shown:
+            done = subprocess.run(
+                ["bash", "-o", "pipefail", "-c", command],
+                cwd=here,
+                # Clap colours a terminal only; the locale fixes the rest.
+                env={"PATH": str(programs), "HOME": str(here), "LC_ALL": "C.UTF-8"},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            if done.returncode != 0:
+                raise SystemExit(f"{command!r} exited {done.returncode}\n{done.stdout}")
+            if command in sample.shown:
+                shown += f"$ {command}\n{done.stdout}"
     return shown
 
 
-def transcript(spec: Sample) -> str:
-    out = invoke(spec.argv)
-    if spec.compact:
-        out = jq_compact(out)
-    if out and not out.endswith("\n"):
-        out += "\n"
-    text = f"$ {command_line(spec)}\n{out}"
-    for marker in _MARKERS:
-        if marker in text:
-            raise SystemExit(f"sample output contains cog marker {marker!r}")
-    return text
-
-
-def _spec(name: str) -> Sample:
-    try:
-        return SAMPLES[name]
-    except KeyError:
-        known = ", ".join(sorted(SAMPLES))
-        raise SystemExit(f"unknown sample {name!r}; known: {known}") from None
-
-
 def markdown_sample(name: str) -> str:
-    return f"```console\n{transcript(_spec(name))}```\n"
+    return f"```console\n{transcript(name)}```\n"
 
 
 def org_sample(name: str) -> str:
-    return f"#+begin_src console\n{transcript(_spec(name))}#+end_src\n"
+    return f"#+begin_src console\n{transcript(name)}#+end_src\n"
 
 
 def main() -> int:
-    if len(sys.argv) == 2 and sys.argv[1] == "--check":
-        check = True
-    elif len(sys.argv) == 1:
-        check = False
-    else:
-        raise SystemExit("usage: python3 scripts/cog_samples.py [--check]")
+    match sys.argv[1:]:
+        case []:
+            mode = ["-r"]
+        case ["--check"]:
+            mode = ["--check", "--diff"]
+            mode.append("--check-fail-msg=python3 scripts/cog_samples.py")
+        case _:
+            raise SystemExit("usage: python3 scripts/cog_samples.py [--check]")
     # -U keeps the rewritten files on LF, which is what the check compares.
-    cmd = [sys.executable, "-m", "cogapp", "-U"]
-    if check:
-        cmd += [
-            "--check",
-            "--diff",
-            "--check-fail-msg=python3 scripts/cog_samples.py",
-        ]
-    else:
-        cmd.append("-r")
-    cmd.append("@cogfiles.txt")
-    try:
-        return subprocess.call(cmd, cwd=ROOT)
-    except FileNotFoundError:
-        raise SystemExit(
-            "cogapp is not installed; pip install cogapp"
-        ) from None
+    return subprocess.call(
+        [sys.executable, "-m", "cogapp", "-U", *mode, "@cogfiles.txt"], cwd=ROOT
+    )
 
 
 if __name__ == "__main__":
