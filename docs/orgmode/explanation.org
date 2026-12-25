@@ -11,10 +11,10 @@ Where that settles is the group's position, and it is the mean only when trust i
 
 * What a settle computes
 
-The step is linear in the ballots, and so is where it ends: =x* = P x0= for a matrix =P= whose rows each sum to one.
+The step is linear in the ballots, so its end point is too: =x* = P x0= for a matrix =P= whose rows each sum to one.
 The shares are the mean row of =x*=.
 A settle is a weighted vote.
-Voter i's ballot counts with weight =c_i = (1/n) sum_k P_ki=, its social power (Friedkin, doi:10.1086/229694; Proskurnikov and Tempo, doi:10.1016/j.arcontrol.2017.03.002).
+The ballot of voter i counts with weight =c_i = (1/n) sum_k P_ki=, its social power (Friedkin, doi:10.1086/229694; Proskurnikov and Tempo, doi:10.1016/j.arcontrol.2017.03.002).
 The iterate and exact engines print it as =influence=, beside =effective_voters=, the inverse Herfindahl index =1 / sum c_i^2=: the number of equal voices the settle is worth.
 
 A crowd is wise only while no voice keeps a fixed share of the result as it grows (Golub and Jackson, doi:10.1257/mic.2.1.112), and DeGroot's averaging counts the well connected again each round (DeMarzo, Vayanos and Zwiebel, doi:10.1162/00335530360698469).
@@ -41,7 +41,7 @@ Every voter anchored at =s= gives the mixture =(1 - s) count + s weighted vote=.
 The anchor reads as how far the group trusts its record over a show of hands.
 People who revise least toward the group are the more accurate ones (Becker, Brackbill and Centola, doi:10.1073/pnas.1615978114), and weighing them more improves the crowd's estimate (Madirolas and de Polavieja, doi:10.1371/journal.pcbi.1004594).
 
-=examples/synthetic_voters.rs= measures it where the truth is known, over twenty seeds of four hundred two-way questions.
+=examples/synthetic_voters.rs= measures it on questions with a known answer, over twenty seeds of four hundred two-way questions.
 The two fills differ by a tenth of a point when accuracies are spread evenly: nine voters drawn in [0.35, 0.95] score 0.934 for calibrate with a constant self-weight and 0.933 with earned self-trust; fifteen score 0.974 and 0.975.
 The difference shows where a weak crowd can outvote its best voter.
 One voter at 0.92 among eight in [0.52, 0.62] takes calibrate from 0.887 to 0.907, and the smoothed running record from 0.901 to 0.913, against the 0.919 the true weights reach.
@@ -89,14 +89,14 @@ A test in =src/exact.rs= checks both searches against each other on every panel 
 The panel has two options, and every voter names every other and keeps half its ballot, so it has no class.
 Six runs of each commit ran in a shuffled order on one pinned core of an Intel Xeon (family 6, model 207, eight cores at 2.4 GHz, 320 MiB of L3).
 At 4096 voters the medians are 148 s against 0.73 s for the build, 116 s against 39 s for the solve, and 264 s against 40 s for a settle under either engine; =summary.txt= there has the quartiles.
-The figures in that commit's message, a 43 s settle and a solve that went from 114 s to 45 s, are the best of three runs with and without the change on =7360645=, before =b02c35b= derived the tolerance and the 27-round cap.
+The figures in the message of that commit, a 43 s settle and a solve that went from 114 s to 45 s, are the best of three runs with and without the change on =7360645=, before =b02c35b= derived the tolerance and the 27-round cap.
 The build and the solve are the same on =7360645= as on =c71e993=.
-At =3d067f7= a settle is the solve but for 0.7 s of building and, under =iterate=, five rounds, while the solve's quartiles lie 2 s apart.
+At =3d067f7= a settle is the solve but for 0.7 s of building and, under =iterate=, five rounds, while the quartiles of the solve lie 2 s apart.
 So a solve timed on its own can take longer than a whole settle: it took longer than the =exact= settle in one run of six timed before the settles, and in three of six timed after them.
 
 =examples/settle_scaling.rs= times both from two voters to 4096 on one thread of an Intel Xeon (family 6, model 207, eight cores at 2.4 GHz).
 Each time is the median of seven draws, each draw a fresh process that times every cell, so a cell's draws are spread over the whole sweep.
-Every panel has two options and, where it does not say otherwise, the CLI's defaults; =measurements/settle_scaling.txt= has the output, with the interquartile range of every figure and every draw.
+Every panel has two options and, where it does not say otherwise, the defaults of the command line; =measurements/settle_scaling.txt= has the output, with the interquartile range of every figure and every draw.
 Four panels bracket the rounds an iteration takes.
 The =n (n - 1)= rows =learn= and =calibrate= write settle in one round.
 A ring, each voter naming only the next, spends the whole 27-round budget from four voters on and stops short of the fixed point.
@@ -204,22 +204,22 @@ Prediction polls of this shape score about as well as prediction markets on the 
 Pairwise rows say who listens to whom; they do not say who stands high in the group.
 EigenTrust (Kamvar, Schlosser and Garcia-Molina, doi:10.1145/775152.775242) reads that off the same rows: normalise them, take the principal eigenvector, and pull toward a uniform pre-trust so nobody falls to zero and the iteration settles.
 A voter weighed by voters who are themselves weighed stands high; a row from a voter nobody weighs counts for little.
-=reputation= prints the standing; the seat shows it beside a settle so a reader sees not only where the group landed but whose word carried it.
+=reputation= prints the standing; the seat shows it beside a settle, so a reader sees where the group landed and whose word carried it.
 
 * Where the rows come from
 
 In the tracker, rows are configuration.
-In the seat, rows are memory: the pack's =trust= atoms, dated and supersedable, moved by =ljos learn= when an outcome shows who was right.
+In the seat, rows are memory: the pack's =trust= atoms, each with a date and open to a later one that replaces it, moved by =ljos learn= when an outcome shows who was right.
 This crate takes rows from anywhere as JSON and does not care which.
 
 Outcomes are rare; most issues close without anyone saying which option was right.
 Dawid and Skene (doi:10.2307/2346806) estimate each voter's accuracy without a truth, from how often it agrees with the answer the other voters make likely, by expectation maximisation.
 =reliability= runs that over a project's settled issues, and =ljos calibrate= turns the accuracies into rows, so weights move from the tracker's own history.
-The row a voter gets is its accuracy, which is the weight a linear opinion pool gives a source believed that reliable (Genest and Zidek, doi:10.1214/ss/1177013825).
+The row a voter gets is its accuracy, which is the weight a linear opinion pool gives a source of that reliability (Genest and Zidek, doi:10.1214/ss/1177013825).
 Acemoglu, Como, Fagnani and Ozdaglar (doi:10.1287/moor.1120.0570) show what a stubborn voter does to such a pool: with an anchor near zero it stays on its ballot and pulls the rest, which is why a persona's anchor is a parameter here and not a default.
 
-The rules were measured where the truth is known (=examples/synthetic_voters.rs=): voters with accuracies drawn uniformly between 0.35 and 0.95, so some are worse than chance, answer two-way questions, and the group decides under each rule; twenty seeds, four hundred questions each.
-Nine voters: one voter one vote 0.820; the accuracies as linear weights 0.873; the accuracies as log odds (Nitzan and Paroush, doi:10.2307/2526438) 0.935 against 0.939 for the same weights from the true accuracies, the ceiling; Hedge from equal rows 0.839, because after enough misses every row sits on the floor and the settle is a count again; Hedge with a fixed share of recovery (Herbster and Warmuth, doi:10.1023/A:1007424614876) 0.877; and the online form of calibration, each voter's smoothed record of hits and misses so far as log odds before every question, 0.930.
+The rules were measured on questions with a known answer (=examples/synthetic_voters.rs=): voters with accuracies drawn uniformly between 0.35 and 0.95, so some are worse than chance, answer two-way questions, and the group decides under each rule; twenty seeds, four hundred questions each.
+Nine voters: one voter one vote 0.820; the accuracies as linear weights 0.873; the accuracies as log odds (Nitzan and Paroush, doi:10.2307/2526438) 0.935 against 0.939 for the same weights from the true accuracies, the ceiling; Hedge from equal rows 0.839, where after enough misses every row sits on the floor and the settle is a count again; Hedge with a fixed share of recovery (Herbster and Warmuth, doi:10.1023/A:1007424614876) 0.877; and the online form of calibration, each voter's smoothed record of hits and misses so far as log odds before every question, 0.930.
 Fifteen voters: 0.877, 0.936, 0.975, 0.976, 0.898, 0.937, 0.972.
 The record shrunk by empirical Bayes, as =ljos learn= now keeps it, scores 0.929 and 0.971.
 Log-odds weights reach within a point of the ceiling whether estimated in one batch or kept as a running record; multiplicative shrinking does not, even with recovery.
@@ -232,7 +232,7 @@ The promise rests on independent errors (Grofman, Owen and Feld, doi:10.1007/BF0
 Votes driven by a common cause are correlated.
 Correlation caps what more voters can add (Ladha, doi:10.2307/2111584; Kaniovski, doi:10.1007/s11238-008-9120-4; Dietrich and Spiekermann, doi:10.1093/mind/fzt074).
 Personas that run on one model share its mistakes.
-Two of the Helm leaderboard's 71 models that both err pick the same wrong answer about 60% of the time, against a third by chance.
+Two of the 71 models in the Helm benchmark that both err pick the same wrong answer about 60% of the time, against a third by chance.
 More accurate models err more alike (Kim, Garg, Peng and Garg, doi:10.48550/arXiv.2506.07962).
 
 =derive/sympy/jury.py= does the arithmetic: =n= voters correlated =rho= are worth =n / (1 + (n - 1) rho)= independent ones, at most =1 / rho= however many sit.
@@ -255,7 +255,7 @@ The clone bloc makes up most of the Dawid-Skene answer (the example's =infer= ar
 Their correctness never varies.
 Their correlation reads zero: the reading holds 8.51 independent voices where there are five, and the discount leaves the group at 0.706.
 It does little harm on seven voters with no clones: 0.832 on named outcomes and 0.833 under =infer=, against 0.834.
-Without named outcomes it buys nothing.
+Without named outcomes it gains nothing.
 The seat records one each time =ljos learn= names the option an issue closed on, and applies the discount once five exist.
 
 ** On a short history
@@ -276,9 +276,10 @@ The spread between voters cannot be told from noise on a panel's first outcome.
 Every voter weighs the same.
 A long record keeps the differences it shows.
 
-=examples/correlation_history.rs= measures the decision after =h= named outcomes, 4000 seeds a cell:
+=examples/correlation_history.rs= measures the decision after =h= named outcomes, 4000 seeds a cell.
+The tested discount, =gated= in its output, counts only the pairs that pass:
 
-| Panel | =h= | Count | Log odds | Log odds, gated discount | Shrunk, gated discount |
+| Panel | =h= | Count | Log odds | Log odds, tested discount | Shrunk, tested discount |
 |---+---+---+---+---+---|
 | 5 clones, 4 voters in [0.60, 0.75] | 3 | 0.698 | 0.730 | 0.730 | 0.701 |
 | | 5 | 0.700 | 0.719 | 0.719 | 0.703 |
@@ -295,11 +296,12 @@ A long record keeps the differences it shows.
 | | 8 | 0.778 | 0.801 | 0.808 | 0.835 |
 | | 100 | 0.774 | 0.830 | 0.877 | 0.879 |
 
-The ungated discount costs the panel of seven similar voters three points at five outcomes (0.749 against 0.779).
-The gated one costs nothing there, since no pair passes on five outcomes, and under a point later.
-Shrinking with the gated discount beats plug-in log odds in every panel but one from eight outcomes on, by up to 10.6 points where clones sit.
+A discount that counts every positive reading costs the panel of seven similar voters three points at five outcomes (0.749 against 0.779).
+The tested one costs nothing there, since no pair passes on five outcomes, and under a point later.
+Shrinking with the tested discount beats plug-in log odds in every panel but one from eight outcomes on, by up to 10.6 points where clones sit.
 The exception is the panel of widely differing voters, where the shrunk rows trail plug-in log odds by under half a point from thirty outcomes on.
-Before six outcomes the gate passes no pair, and the shrunk rows trail by up to three points where clones sit, because plug-in log odds floor the clones that start unlucky, which breaks the bloc.
+Before six outcomes no pair passes the test.
+The shrunk rows then trail by up to three points where clones sit: plug-in log odds floor the clones that start unlucky, which breaks the bloc.
 They trail a count by 1.3 points at worst where a count is best (0.822 against 0.835 at ten outcomes), and on the first outcome they are the count.
 =ljos learn= shrinks for that reason.
 
@@ -327,10 +329,10 @@ A ballot with no confidence is kept.
 
 =replay= walks the questions in cast order.
 A question with no named outcome is skipped.
-For each of the others it builds four forecasts from earlier outcomes only, Dawid's prequential check (doi:10.2307/2981683), and scores them on that question.
+For each of the others it makes four forecasts from earlier outcomes only, Dawid's prequential check (doi:10.2307/2981683), and scores them on that question.
 
 The four are a plain count, the DeGroot forecast on the file's trust rows, the calibrated weights, and those weights times the lineage weights.
-With no trust rows the DeGroot forecast is the count, because every voter listens equally and the mean of the ballots is the count.
+With no trust rows every voter listens equally, so the DeGroot forecast is the mean of the ballots, and that is the count.
 
 The quadratic score is the sum over options of =(p - y)^2=, with =y= one on the named outcome and zero elsewhere (Brier 1950; Gneiting and Raftery, doi:10.1198/016214506000001437).
 The log score is =-ln= of the probability put on the outcome (Good, doi:10.1111/j.2517-6161.1952.tb00104.x).
@@ -343,12 +345,12 @@ It has forty eight two-way questions, seed 7, and no trust rows.
 Each method scored all 48 questions.
 One forecast of each method put no probability on the outcome, so the log mean is over the other 47.
 
-| Method             | Scored | Brier    | Log      | Unbounded |
-|--------------------+--------+----------+----------+-----------|
-| count              |     48 | 0.359954 | 0.458164 |         1 |
-| degroot            |     48 | 0.359954 | 0.458164 |         1 |
-| calibrated         |     48 | 0.360057 | 0.458269 |         1 |
-| calibrated-lineage |     48 | 0.299518 | 0.395449 |         1 |
+| Method               | Scored | Brier    | Log      | Unbounded |
+|----------------------+--------+----------+----------+-----------|
+| =count=              |     48 | 0.359954 | 0.458164 |         1 |
+| =degroot=            |     48 | 0.359954 | 0.458164 |         1 |
+| =calibrated=         |     48 | 0.360057 | 0.458269 |         1 |
+| =calibrated-lineage= |     48 | 0.299518 | 0.395449 |         1 |
 
 The count and the DeGroot forecast printed the same scores.
 The file names no trust row.
@@ -360,12 +362,12 @@ Six voters draw apart, at 0.55, 0.62, 0.68, 0.74, 0.82 and 0.90, each with its o
 It has forty eight two-way questions, seed 7, and no trust rows.
 Each method scored all 48 questions, and every log score was finite.
 
-| Method             | Scored | Brier    | Log      | Unbounded |
-|--------------------+--------+----------+----------+-----------|
-| count              |     48 | 0.218750 | 0.352321 |         0 |
-| degroot            |     48 | 0.218750 | 0.352321 |         0 |
-| calibrated         |     48 | 0.201637 | 0.327085 |         0 |
-| calibrated-lineage |     48 | 0.201637 | 0.327085 |         0 |
+| Method               | Scored | Brier    | Log      | Unbounded |
+|----------------------+--------+----------+----------+-----------|
+| =count=              |     48 | 0.218750 | 0.352321 |         0 |
+| =degroot=            |     48 | 0.218750 | 0.352321 |         0 |
+| =calibrated=         |     48 | 0.201637 | 0.327085 |         0 |
+| =calibrated-lineage= |     48 | 0.201637 | 0.327085 |         0 |
 
 The count and the DeGroot forecast printed the same scores.
 The calibrated row and the calibrated-lineage row printed the same scores.
@@ -379,9 +381,9 @@ When the records differ by no more than binomial noise, as they do after one out
 A voter at or below chance keeps the floor =2^-52=, the least weight that still moves a sum with one, and the same floor clamps a bare accuracy of zero or one.
 =ljos learn= keeps its own copy of both, with 0.01 for the floor and the clamp.
 
-* What a ballot proves
+* What a ballot shows
 
-A ballot is a name and a choice, and it is as honest as the tracker it comes from.
+A ballot is a name and a choice, and it is only as true as the tracker it comes from.
 The tracker keeps one ballot per identity, and a process that can write the tracker can vote under any name.
 This crate does not authenticate voters: whoever hands it the ballots answers for them.
 
@@ -407,21 +409,21 @@ People give a wrong answer to agree with a room (Asch, doi:10.1037/h0093718); th
 Panels of language models show the same.
 Majority voting over the first answers already has most of what debate gains, and debate alone leaves expected correctness where it was (Choi, Zhu and Li, doi:10.48550/arXiv.2508.17536).
 
-The ballots a settle reads should be cast before any voter sees another's.
+The ballots a settle reads should be cast before any voter sees the ballot of another.
 The seat's panel hands each persona a brief that carries no ballot and records each vote before it prints the tally.
 The settle does the listening afterwards, where it can be weighed and reported.
 
-* Derivations, proofs and certificates
+* Derivations, theorems and certificates
 
 One command runs each check:
 
 | Tool | Run | What it shows |
 |---+---+---|
 | SymPy | =python3 derive/sympy/fj.py= | =P= is row-stochastic; the social power; the =w_j (S + sw - w_j)= weights a constant self-weight gives; earned self-trust as the weighted vote; the mixture under one anchor; the second eigenvalue |
-| SymPy | =python3 derive/sympy/jury.py= | =n_eff=; the cluster discount; the beta-binomial ceiling; extremizing; =rho= from agreement; =rho= off the two-by-two table the gate tests |
+| SymPy | =python3 derive/sympy/jury.py= | =n_eff=; the cluster discount; the beta-binomial ceiling; extremizing; =rho= from agreement; =rho= off the two-by-two table that Fisher's test reads |
 | SymPy | =python3 derive/sympy/golden.py= | four settles solved in rationals, which the Rust tests match to 1e-12 |
 | Lean 4 and Mathlib | =cd derive/lean && lake exe cache get && lake build= | the step is a contraction with one fixed point the iteration reaches; Banach's stopping bound; rows stay distributions; Nitzan and Paroush's theorem; idempotent earned rows; the stationary weights of constant ones |
-| Sollya | =sollya derive/sollya/rounding.sollya= | in interval arithmetic: the rounding floor of the bound, the rounds it needs, the tie allowance, the log-odds range of calibrate's smoothed accuracies |
+| Sollya | =sollya derive/sollya/rounding.sollya= | in interval arithmetic: the rounding floor of the bound, the rounds it needs, the tie allowance, the log-odds range of the smoothed accuracies calibrate writes |
 
 =#print axioms= on each Lean theorem lists only =propext=, =Classical.choice= and =Quot.sound=.
 

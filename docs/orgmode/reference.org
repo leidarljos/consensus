@@ -135,7 +135,7 @@ that flag and the array of ={"agent", "choice"}= it expects.
 The other JSON flags do the same: =--trust=, =--susceptibility-of=,
 =--discount-of=, =--epsilon-of=, =--predictions=, =--items= and
 =--truths=. The line is =Error: FLAG: expected= and the shape the flag
-takes. The parser's line and column are not printed.
+takes. The line and column where the parser stopped are not printed.
 
 A usage error from the argument parser is two lines on stderr and exit 2.
 The first starts with =error:= and says what was wrong, with any
@@ -219,7 +219,7 @@ item is read against the item's named outcome, or else the Dawid-Skene
 answer. =--truths= names the outcomes, one string or null per item. =rho=
 is the Pearson correlation of those indicators for each pair, over the
 items both voted on. A pair counts only when Fisher's one-sided exact test
-of independence passes it at =--gate=. The gate defaults to 0.05, and 1
+of independence passes it at =--gate=. That level defaults to 0.05, and 1
 counts every positive reading. =--min-shared N= is accepted and ignored:
 the test holds its level on any count of shared items.
 
@@ -241,7 +241,7 @@ guarantees: =bound= is the largest susceptibility, and
 =tol= (default the settle's, about 1.49e-8). A pure DeGroot panel reports the bound of one and
 a null count with the reason, since convergence there is asymptotic;
 size =--max-iter= by judgement. One unanchored voter voids the
-guarantee for the whole panel, which is what the maximum says.
+guarantee for the whole panel, since its susceptibility is the maximum.
 =--susceptibility= must be in [0, 1], as it must for =settle=, and a value
 outside that range is refused.
 

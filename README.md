@@ -60,7 +60,7 @@ trust, then an anchor.
 
 - One ballot per voter. Two choices under one name, a blank name and a setting
   out of range are refused, not clamped.
-- The ballots are as honest as the tracker they come from. This crate does not
+- A ballot is only as true as the tracker it comes from. This crate does not
   authenticate voters.
 - `tie` says that the leading options cannot be ordered. `settled` is then false.
 - `settle --seldon --out DIR` writes the inputs of the
