@@ -2,7 +2,7 @@
 // DO NOT EDIT.
 // source: consensus.capnp
 // capnp binary version: 1.5.0
-// capnpc crate version: 0.27.0
+// capnpc crate version: 0.28.0
 
 
 pub mod ballot {
