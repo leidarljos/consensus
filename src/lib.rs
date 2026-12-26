@@ -1994,17 +1994,18 @@ pub fn settle_energy(
     // allows. `Opts::default().tol` sits just above `2^{-26}`, so the floor
     // does not move that tolerance.
     let bar = (tol * (n as f64).sqrt()).max(f64::EPSILON.sqrt());
-    let control = rgmin::Control {
-        maxiter: max_iter.max(1),
-        gtol: bar,
-        istep: 1.0,
-        // rgmin shortens an accepted step to this Euclidean length. Four is
-        // the gap the start uses, and a zero-sum row with that gap keeps
-        // every logit in (-4, 4). One step can spend the gap on a single
-        // logit, and it cannot carry that logit from the start onto a bound
-        // at ±20, which is still more than 16 away.
-        maxmove: Some(4.0),
-    };
+    // rgmin 1.1 marks Control, Method, and LineSearch non_exhaustive.
+    // The same knobs are set through the constructors: maxiter, gtol,
+    // istep 1, and a Euclidean maxmove of 4. Four is the gap the start
+    // uses, and a zero-sum row with that gap keeps every logit in
+    // (-4, 4). One step can spend the gap on a single logit, and it
+    // cannot carry that logit from the start onto a bound at ±20, which
+    // is still more than 16 away.
+    let control = rgmin::Control::default()
+        .with_maxiter(max_iter.max(1))
+        .with_gtol(bar)
+        .with_istep(1.0)
+        .with_maxmove(4.0);
     let report = rgmin::minimize_method(
         &energy,
         z.clone(),
@@ -2014,7 +2015,7 @@ pub fn settle_energy(
         // satisfactory. Their table 7.1 (p. 179) shows the better count
         // depends on the problem, so ten is kept as a value in the range
         // rather than one fitted to these panels.
-        rgmin::Method::Lbfgs { memory: 10 },
+        rgmin::Method::lbfgs_with_memory(10),
         // c1 = 1e-4 and c2 = 0.9 are the Wolfe constants Nocedal and Wright
         // recommend for a Newton or quasi-Newton direction (2nd ed.,
         // pp. 33-34; the BFGS notes repeat the pair on p. 142). Forty is
@@ -2022,11 +2023,7 @@ pub fn settle_energy(
         // 3.5 and 3.6 (pp. 60-61), the same cap as rgmin's default line
         // search. The expand doubles a unit trial up to its own limit of
         // 64, six doublings, and returns at the first strong Wolfe point.
-        rgmin::LineSearch::Wolfe {
-            c1: 1e-4,
-            c2: 0.9,
-            maxiter: 40,
-        },
+        rgmin::LineSearch::wolfe(1e-4, 0.9, 40),
     );
     // Settled is judged here, at the point returned: the largest component
     // of the energy's own gradient there, against the tolerance asked for,
