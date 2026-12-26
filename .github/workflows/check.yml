@@ -24,7 +24,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
       # rust-toolchain.toml pins the compiler, and cargo builds with the pin
       # whatever the action sets as default. rustfmt and clippy go on that pin,
       # the same compiler release.yml uses for the archives.
