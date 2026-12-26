@@ -1994,17 +1994,15 @@ pub fn settle_energy(
     // allows. `Opts::default().tol` sits just above `2^{-26}`, so the floor
     // does not move that tolerance.
     let bar = (tol * (n as f64).sqrt()).max(f64::EPSILON.sqrt());
-    // rgmin 1.1 marks Control, Method, and LineSearch non_exhaustive.
-    // The same knobs are set through the constructors: maxiter, gtol,
-    // istep 1, and a Euclidean maxmove of 4. Four is the gap the start
-    // uses, and a zero-sum row with that gap keeps every logit in
-    // (-4, 4). One step can spend the gap on a single logit, and it
-    // cannot carry that logit from the start onto a bound at ±20, which
-    // is still more than 16 away.
     let control = rgmin::Control::default()
         .with_maxiter(max_iter.max(1))
         .with_gtol(bar)
         .with_istep(1.0)
+        // rgmin shortens an accepted step to this Euclidean length. Four is
+        // the gap the start uses, and a zero-sum row with that gap keeps
+        // every logit in (-4, 4). One step can spend the gap on a single
+        // logit, and it cannot carry that logit from the start onto a bound
+        // at ±20, which is still more than 16 away.
         .with_maxmove(4.0);
     let report = rgmin::minimize_method(
         &energy,
