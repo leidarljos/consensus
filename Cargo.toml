@@ -37,7 +37,7 @@ ndarray = "0.17"
 cc = "1"
 
 [dev-dependencies]
-approx = "0.5"
+approx = "0.7"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(seldon_capi)'] }
