@@ -13,8 +13,6 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-/// 97.5th percentile of standard normal distribution (two-sided 95% CI).
-const Z_95: f64 = 1.959_963_984_540_054;
 const LOG_EPS: f64 = 1e-12;
 
 /// One realized probability forecast.
@@ -55,12 +53,13 @@ pub fn wilson_interval_95(successes: usize, total: usize) -> (f64, f64) {
     if total == 0 {
         return (0.0, 1.0);
     }
+    let z_95 = rgsafemath_core::normal_quantile_certified(0.975);
     let n = total as f64;
     let p = (successes as f64 / n).clamp(0.0, 1.0);
-    let z2 = Z_95 * Z_95;
+    let z2 = z_95 * z_95;
     let denom = 1.0 + z2 / n;
     let center = (p + z2 / (2.0 * n)) / denom;
-    let half = (Z_95 * ((p * (1.0 - p) + z2 / (4.0 * n)) / n).sqrt()) / denom;
+    let half = (z_95 * ((p * (1.0 - p) + z2 / (4.0 * n)) / n).sqrt()) / denom;
     (
         (center - half).clamp(0.0, 1.0),
         (center + half).clamp(0.0, 1.0),
@@ -85,12 +84,12 @@ pub fn summarize_calibration(pairs: &[(f64, bool)], bins: usize) -> CalibrationS
         };
     }
     let bins = bins.max(1);
-    let mut brier_sum = 0.0_f64;
-    let mut log_sum = 0.0_f64;
     let mut pos_count = 0usize;
     let mut correct = 0usize;
 
     let mut clean: Vec<(f64, f64)> = Vec::with_capacity(n);
+    let mut probs: Vec<f64> = Vec::with_capacity(n);
+    let mut outcomes: Vec<f64> = Vec::with_capacity(n);
     for &(raw_p, y_bool) in pairs {
         let p = if raw_p.is_finite() {
             raw_p.clamp(0.0, 1.0)
@@ -104,16 +103,14 @@ pub fn summarize_calibration(pairs: &[(f64, bool)], bins: usize) -> CalibrationS
         if (p >= 0.5) == y_bool {
             correct += 1;
         }
-        let d = p - y;
-        brier_sum += d * d;
-        let pc = p.clamp(LOG_EPS, 1.0 - LOG_EPS);
-        log_sum += if y_bool { -pc.ln() } else { -(1.0 - pc).ln() };
+        probs.push(p);
+        outcomes.push(y);
         clean.push((p, y));
     }
 
     let nf = n as f64;
     let base_rate = pos_count as f64 / nf;
-    let brier = brier_sum / nf;
+    let brier = rgsafemath_core::brier_score_certified(&probs, &outcomes);
     let clim_brier = base_rate * (1.0 - base_rate);
     let brier_skill = if clim_brier > 1e-12 {
         1.0 - brier / clim_brier
@@ -122,60 +119,63 @@ pub fn summarize_calibration(pairs: &[(f64, bool)], bins: usize) -> CalibrationS
     } else {
         0.0
     };
-    let log_loss = log_sum / nf;
+    let log_loss = rgsafemath_core::log_loss_certified(&probs, &outcomes, LOG_EPS);
 
     // ECE: equal-width bins over [0, 1].
     let mut bin_cnt = vec![0usize; bins];
-    let mut bin_p = vec![0.0_f64; bins];
-    let mut bin_y = vec![0.0_f64; bins];
+    let mut bin_p = vec![rgsafemath_core::ReproAcc::new(); bins];
+    let mut bin_y = vec![rgsafemath_core::ReproAcc::new(); bins];
     for &(p, y) in &clean {
         let idx = ((p * bins as f64).floor() as usize).min(bins - 1);
         bin_cnt[idx] += 1;
-        bin_p[idx] += p;
-        bin_y[idx] += y;
+        bin_p[idx].add(p);
+        bin_y[idx].add(y);
     }
-    let mut ece = 0.0_f64;
+    let mut ece_acc = rgsafemath_core::ReproAcc::new();
     for b in 0..bins {
         if bin_cnt[b] > 0 {
             let c = bin_cnt[b] as f64;
-            ece += (c / nf) * (bin_p[b] / c - bin_y[b] / c).abs();
+            ece_acc.add((c / nf) * (bin_p[b].finalize() / c - bin_y[b].finalize() / c).abs());
         }
     }
+    let ece = ece_acc.finalize();
 
     // ACE: tie-safe equal-mass quantile bins (Nixon et al. CVPRW 2019).
     // Identical predicted probabilities are never split across bins so ACE is
     // strictly invariant to row permutation.
     clean.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut runs: Vec<(f64, f64, usize)> = Vec::new();
+    let mut runs: Vec<(f64, rgsafemath_core::ReproAcc, usize)> = Vec::new();
     for &(p, y) in &clean {
         if let Some(last) = runs.last_mut() {
             if last.0.to_bits() == p.to_bits() {
-                last.1 += y;
+                last.1.add(y);
                 last.2 += 1;
                 continue;
             }
         }
-        runs.push((p, y, 1));
+        let mut y_acc = rgsafemath_core::ReproAcc::new();
+        y_acc.add(y);
+        runs.push((p, y_acc, 1));
     }
     let actual_bins = bins.min(runs.len()).max(1);
-    let mut ace = 0.0_f64;
+    let mut ace_acc = rgsafemath_core::ReproAcc::new();
     let mut processed = 0usize;
     let mut bin_idx = 0usize;
     let mut cur_cnt = 0usize;
-    let mut cur_p = 0.0_f64;
-    let mut cur_y = 0.0_f64;
+    let mut cur_p = rgsafemath_core::ReproAcc::new();
+    let mut cur_y = rgsafemath_core::ReproAcc::new();
     for (p, sum_y, cnt) in runs {
         cur_cnt += cnt;
-        cur_p += p * cnt as f64;
-        cur_y += sum_y;
+        cur_p.add_prod(p, cnt as f64);
+        cur_y.merge(&sum_y);
         processed += cnt;
         let threshold = ((bin_idx + 1) * n).div_ceil(actual_bins);
         if processed >= threshold {
             let c = cur_cnt as f64;
-            ace += (c / nf) * (cur_p / c - cur_y / c).abs();
+            ace_acc.add((c / nf) * (cur_p.finalize() / c - cur_y.finalize() / c).abs());
             cur_cnt = 0;
-            cur_p = 0.0;
-            cur_y = 0.0;
+            cur_p = rgsafemath_core::ReproAcc::new();
+            cur_y = rgsafemath_core::ReproAcc::new();
             while bin_idx + 1 < actual_bins
                 && processed >= ((bin_idx + 1) * n).div_ceil(actual_bins)
             {
@@ -185,8 +185,9 @@ pub fn summarize_calibration(pairs: &[(f64, bool)], bins: usize) -> CalibrationS
     }
     if cur_cnt > 0 {
         let c = cur_cnt as f64;
-        ace += (c / nf) * (cur_p / c - cur_y / c).abs();
+        ace_acc.add((c / nf) * (cur_p.finalize() / c - cur_y.finalize() / c).abs());
     }
+    let ace = ace_acc.finalize();
 
     CalibrationSummary {
         count: n,

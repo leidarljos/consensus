@@ -32,6 +32,7 @@ thiserror = "2"
 eindir-core = { version = "0.6.0", features = ["capi"] }
 rgmin = "1.1.2"
 ndarray = "0.17"
+rgsafemath-core = "0.25"
 
 [build-dependencies]
 cc = "1"
@@ -41,3 +42,6 @@ approx = "0.7"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(seldon_capi)'] }
+
+[lints.clippy]
+disallowed_methods = "allow"

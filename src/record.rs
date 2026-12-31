@@ -379,10 +379,21 @@ pub fn shrunk_accuracy(records: &[(String, (f64, f64))]) -> Vec<(String, f64)> {
         .collect();
     let strength = if read.len() >= 2 && seen > 1.0 {
         let k = read.len() as f64;
-        let mean = read.iter().map(|r| r.0).sum::<f64>() / k;
-        let spread = read.iter().map(|r| (r.0 - mean).powi(2)).sum::<f64>() / (k - 1.0);
+        let mut mean_acc = rgsafemath_core::ReproAcc::new();
+        for &(p, _) in &read {
+            mean_acc.add(p);
+        }
+        let mean = mean_acc.finalize() / k;
+        let mut spread_acc = rgsafemath_core::ReproAcc::new();
+        let mut inv_n_acc = rgsafemath_core::ReproAcc::new();
+        for &(p, n) in &read {
+            let d = p - mean;
+            spread_acc.add(d * d);
+            inv_n_acc.add(1.0 / n);
+        }
+        let spread = spread_acc.finalize() / (k - 1.0);
         let pq = pooled * (1.0 - pooled) * seen / (seen - 1.0);
-        let noise = pq * read.iter().map(|r| 1.0 / r.1).sum::<f64>() / k;
+        let noise = pq * inv_n_acc.finalize() / k;
         let between = spread - noise;
         (between > 0.0).then(|| (pq / between - 1.0).max(0.0))
     } else {
@@ -483,7 +494,7 @@ pub fn log_score(shares: &[(String, f64)], outcome: &str) -> Option<f64> {
     } else {
         return None;
     };
-    Some(-p.ln())
+    Some(-rgsafemath_core::ln_certified(p))
 }
 
 /// One scored forecast.

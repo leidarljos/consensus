@@ -90,13 +90,16 @@ pub fn fixed_point(w: &[Vec<f64>], s: &[f64]) -> Result<Vec<Vec<f64>>, Unsettled
     if m == 0 {
         return Ok(p);
     }
-    let mut to = vec![0.0; m * m];
+    let mut n_mat = vec![0.0; m * m];
     let mut stop = vec![0.0; m * n];
+    let mut v = vec![0.0; m];
     for (ri, &i) in rest.iter().enumerate() {
-        let to_row = &mut to[ri * m..(ri + 1) * m];
+        let to_row = &mut n_mat[ri * m..(ri + 1) * m];
         let a_i = &a[i];
         for (rj, &j) in rest.iter().enumerate() {
-            to_row[rj] = a_i[j];
+            if ri != rj {
+                to_row[rj] = a_i[j];
+            }
         }
         let stop_row = &mut stop[ri * n..(ri + 1) * n];
         stop_row[i] = 1.0 - s[i];
@@ -107,89 +110,41 @@ pub fn fixed_point(w: &[Vec<f64>], s: &[f64]) -> Result<Vec<Vec<f64>>, Unsettled
                 }
             }
         }
+        v[ri] = rgsafemath_core::repro_sum(stop_row);
     }
-    let mut out = vec![0.0; m];
-    let mut nz_to: Vec<(usize, f64)> = Vec::with_capacity(m);
-    let mut nz_stop: Vec<(usize, f64)> = Vec::with_capacity(n);
-    for r in 0..m {
-        let to_r_start = r * m;
-        let stop_r_start = r * n;
-        let rem_to = m - (r + 1);
-        nz_to.clear();
-        let mut out_r = 0.0;
-        for (off, &v) in to[to_r_start + r + 1..to_r_start + m].iter().enumerate() {
-            if v != 0.0 {
-                out_r += v;
-                nz_to.push((r + 1 + off, v));
+    let ones = vec![1.0_f64; m];
+    let map_gth_err = |err: rgsafemath_core::GthError| match err {
+        rgsafemath_core::GthError::PivotTooSmall { pivot, .. } => Unsettled::Singular(pivot),
+        _ => Unsettled::Singular(0.0),
+    };
+    let factor = rgsafemath_core::gth_triplet_factor(
+        &n_mat,
+        &ones,
+        &v,
+        m,
+        &rgsafemath_core::GthConfig::default(),
+    )
+    .map_err(map_gth_err)?;
+    let mut rhs = vec![0.0_f64; m];
+    for col in 0..n {
+        let mut any_nz = false;
+        for ri in 0..m {
+            let val = stop[ri * n + col];
+            rhs[ri] = val;
+            if val != 0.0 {
+                any_nz = true;
             }
         }
-        nz_stop.clear();
-        for (j, &v) in stop[stop_r_start..stop_r_start + n].iter().enumerate() {
-            if v != 0.0 {
-                out_r += v;
-                nz_stop.push((j, v));
-            }
+        if !any_nz {
+            continue;
         }
-        out[r] = out_r;
-        if !out_r.is_finite() || out_r <= 0.0 {
-            return Err(Unsettled::Singular(out_r));
+        let sol = factor.solve(&rhs).map_err(map_gth_err)?;
+        for (ri, &val) in sol.iter().enumerate() {
+            if !val.is_finite() {
+                return Err(Unsettled::Singular(val));
+            }
+            p[rest[ri]][col] = val;
         }
-        let sparse_to = nz_to.len() * 4 < rem_to;
-        let sparse_stop = nz_stop.len() * 4 < n;
-        let (to_head, to_tail) = to.split_at_mut((r + 1) * m);
-        let to_pivot = &to_head[to_r_start..to_r_start + m];
-        let (stop_head, stop_tail) = stop.split_at_mut((r + 1) * n);
-        let stop_pivot = &stop_head[stop_r_start..stop_r_start + n];
-        for idx in 0..(m - (r + 1)) {
-            let to_i = &mut to_tail[idx * m..(idx + 1) * m];
-            let f = to_i[r] / out_r;
-            if f == 0.0 {
-                continue;
-            }
-            if !f.is_finite() {
-                return Err(Unsettled::Singular(out_r));
-            }
-            if sparse_to {
-                for &(c, y) in &nz_to {
-                    to_i[c] += f * y;
-                }
-            } else {
-                for (x, &y) in to_i[r + 1..].iter_mut().zip(&to_pivot[r + 1..]) {
-                    *x += f * y;
-                }
-            }
-            let stop_i = &mut stop_tail[idx * n..(idx + 1) * n];
-            if sparse_stop {
-                for &(j, y) in &nz_stop {
-                    stop_i[j] += f * y;
-                }
-            } else {
-                for (x, &y) in stop_i.iter_mut().zip(stop_pivot) {
-                    *x += f * y;
-                }
-            }
-        }
-    }
-    for r in (0..m).rev() {
-        let mut row = stop[r * n..(r + 1) * n].to_vec();
-        let to_row = &to[r * m..(r + 1) * m];
-        for c in r + 1..m {
-            let w_rc = to_row[c];
-            if w_rc == 0.0 {
-                continue;
-            }
-            for (x, &y) in row.iter_mut().zip(&p[rest[c]]) {
-                *x += w_rc * y;
-            }
-        }
-        let inv_out = out[r];
-        for x in &mut row {
-            *x /= inv_out;
-            if !x.is_finite() {
-                return Err(Unsettled::Singular(inv_out));
-            }
-        }
-        p[rest[r]] = row;
     }
     Ok(p)
 }
@@ -201,17 +156,14 @@ pub fn social_power(p: &[Vec<f64>]) -> Vec<f64> {
     if n == 0 {
         return Vec::new();
     }
-    let mut c = vec![0.0; n];
+    let mut accs = vec![rgsafemath_core::ReproAcc::new(); n];
     for row in p {
-        for (ci, &v) in c.iter_mut().zip(row) {
-            *ci += v;
+        for (acc, &v) in accs.iter_mut().zip(row) {
+            acc.add(v);
         }
     }
     let inv_n = n as f64;
-    for ci in &mut c {
-        *ci /= inv_n;
-    }
-    c
+    accs.into_iter().map(|acc| acc.finalize() / inv_n).collect()
 }
 
 /// How many equal voters the social power is worth: `1 / sum c_i^2`, the
@@ -220,7 +172,7 @@ pub fn social_power(p: &[Vec<f64>]) -> Vec<f64> {
 /// the crowd (Golub and Jackson, doi:10.1257/mic.2.1.112).
 #[must_use]
 pub fn effective_voters(c: &[f64]) -> f64 {
-    let s: f64 = c.iter().map(|x| x * x).sum();
+    let s = rgsafemath_core::repro_dot(c, c);
     if s.is_finite() && s > 0.0 {
         1.0 / s
     } else {
@@ -394,7 +346,7 @@ fn stationary(w: &[Vec<f64>], class: &[usize]) -> Result<Vec<f64>, Unsettled> {
     }
     if identical {
         let mut pi: Vec<f64> = class.iter().map(|&j| r0[j]).collect();
-        let total: f64 = pi.iter().sum();
+        let total = rgsafemath_core::repro_sum(&pi);
         if total.is_finite() && total > 0.0 {
             for x in &mut pi {
                 *x /= total;
@@ -410,63 +362,10 @@ fn stationary(w: &[Vec<f64>], class: &[usize]) -> Result<Vec<f64>, Unsettled> {
             dst[cj] = wi[j];
         }
     }
-    let mut nz: Vec<(usize, f64)> = Vec::with_capacity(m);
-    for k in (1..m).rev() {
-        let (head, tail) = t.split_at_mut(k * m);
-        let tail_row = &tail[..k];
-        nz.clear();
-        let mut out = 0.0;
-        for (j, &v) in tail_row.iter().enumerate() {
-            if v != 0.0 {
-                out += v;
-                nz.push((j, v));
-            }
-        }
-        if !out.is_finite() || out <= 0.0 {
-            return Err(Unsettled::Singular(out));
-        }
-        let sparse = nz.len() * 4 < k;
-        for i in 0..k {
-            let row = &mut head[i * m..(i + 1) * m];
-            let f = row[k] / out;
-            if !f.is_finite() {
-                return Err(Unsettled::Singular(out));
-            }
-            row[k] = f;
-            if f == 0.0 {
-                continue;
-            }
-            if sparse {
-                for &(j, y) in &nz {
-                    row[j] += f * y;
-                }
-            } else {
-                for (x, &y) in row[..k].iter_mut().zip(tail_row) {
-                    *x += f * y;
-                }
-            }
-        }
-    }
-    let mut pi = vec![0.0; m];
-    pi[0] = 1.0;
-    for i in 0..m {
-        let pii = pi[i];
-        if pii == 0.0 {
-            continue;
-        }
-        let row = &t[i * m..(i + 1) * m];
-        for j in (i + 1)..m {
-            pi[j] += pii * row[j];
-        }
-    }
-    let total: f64 = pi.iter().sum();
-    if !total.is_finite() || total <= 0.0 {
-        return Err(Unsettled::Singular(total));
-    }
-    for x in &mut pi {
-        *x /= total;
-    }
-    Ok(pi)
+    rgsafemath_core::gth_degroot_stationary(&t, m).map_err(|err| match err {
+        rgsafemath_core::GthError::PivotTooSmall { pivot, .. } => Unsettled::Singular(pivot),
+        _ => Unsettled::Singular(0.0),
+    })
 }
 
 #[cfg(test)]
