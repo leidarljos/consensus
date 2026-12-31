@@ -22,7 +22,7 @@ jobs:
     name: cargo deny check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # rust-toolchain.toml pins the compiler. Installing a fixed channel
       # here would download a second toolchain once that pin moves.
       - name: The pinned toolchain
@@ -36,7 +36,7 @@ jobs:
         with:
           toolchain: ${{ steps.pin.outputs.channel }}
       # Built from source, so the job pulls no image from Docker Hub.
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         id: deny
         with:
           path: ~/.cargo/bin/cargo-deny
