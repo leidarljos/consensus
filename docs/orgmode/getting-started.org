@@ -91,15 +91,15 @@ $ ljos-consensus settle --ballots '[{"agent":"alice","choice":"ship"},{"agent":"
   "converged": true,
   "residual": 1.0692042917703759e-8,
   "engine": "degroot-fj",
-  "polarization": 1.5495268779421464e-16,
-  "disagreement": 1.4949678420881814e-16,
+  "polarization": 1.5495268779421462e-16,
+  "disagreement": 1.4949678420881812e-16,
   "agents": [
     "alice",
     "bob",
     "carol"
   ],
   "influence": [
-    0.2857142857142857,
+    0.28571428571428575,
     0.0,
     0.7142857142857143
   ],
@@ -133,7 +133,7 @@ $ ljos-consensus settle --ballots '[{"agent":"alice","choice":"ship"},{"agent":"
   "converged": true,
   "residual": 2.86398660342968e-9,
   "engine": "degroot-fj",
-  "polarization": 0.41983852331547955,
+  "polarization": 0.4198385233154795,
   "disagreement": 0.8581314871326967,
   "agents": [
     "alice",
@@ -145,7 +145,7 @@ $ ljos-consensus settle --ballots '[{"agent":"alice","choice":"ship"},{"agent":"
     0.20000000000000004,
     0.5098039215686274
   ],
-  "effective_voters": 2.603395123513633,
+  "effective_voters": 2.6033951235136326,
   "margin": 0.01960784353099171,
   "tie": false
 }

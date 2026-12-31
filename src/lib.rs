@@ -1,5 +1,6 @@
 //! Discrete DeGroot / Friedkin–Johnsen. Seldon is the ODE engine
 //! (`seldon` on PATH). This crate does not link GPL Seldon.
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 pub mod calibration;
 pub mod correlation;
@@ -281,36 +282,39 @@ fn spread(x: &[Vec<f64>], w: &[Vec<f64>]) -> (f64, f64) {
         return (0.0, 0.0);
     }
     let m = x[0].len();
-    let mut mean = vec![0.0; m];
+    let inv_n = n as f64;
+    let mean: Vec<f64> = (0..m)
+        .map(|k| {
+            let mut acc = rgsafemath_core::ReproAcc::new();
+            for r in x {
+                acc.add(r[k]);
+            }
+            acc.finalize() / inv_n
+        })
+        .collect();
+    let mut pol_acc = rgsafemath_core::ReproAcc::new();
     for r in x {
-        for (mk, &v) in mean.iter_mut().zip(r) {
-            *mk += v;
+        for (&a, &b) in r.iter().zip(&mean) {
+            let d = a - b;
+            pol_acc.add(d * d);
         }
     }
-    let inv_n = n as f64;
-    for mk in &mut mean {
-        *mk /= inv_n;
-    }
-    let polarization = x
-        .iter()
-        .map(|r| {
-            r.iter()
-                .zip(&mean)
-                .map(|(a, b)| (a - b) * (a - b))
-                .sum::<f64>()
-        })
-        .sum();
-    let mut disagreement = 0.0;
+    let polarization = pol_acc.finalize();
+    let mut dis_acc = rgsafemath_core::ReproAcc::new();
     for (i, row) in w.iter().enumerate() {
         let xi = &x[i];
         for (j, &wij) in row.iter().enumerate() {
             if i != j && wij > 0.0 {
-                let d: f64 = xi.iter().zip(&x[j]).map(|(a, b)| (a - b) * (a - b)).sum();
-                disagreement += wij * d;
+                let mut d_acc = rgsafemath_core::ReproAcc::new();
+                for (&a, &b) in xi.iter().zip(&x[j]) {
+                    let diff = a - b;
+                    d_acc.add(diff * diff);
+                }
+                dis_acc.add(wij * d_acc.finalize());
             }
         }
     }
-    (polarization, disagreement)
+    (polarization, dis_acc.finalize())
 }
 
 /// Voters bounded confidence leaves together: joined by a chain of pairs
@@ -374,7 +378,7 @@ pub fn settle_bounded(
             let xi = &x[i];
             let bi = bound[i];
             for (j, xj) in x.iter().enumerate() {
-                if j == i || xi.iter().zip(xj).map(|(a, b)| (a - b).abs()).sum::<f64>() <= bi {
+                if j == i || rgsafemath_core::l1_distance_certified(xi, xj) <= bi {
                     near.push(j);
                 }
             }
@@ -402,13 +406,16 @@ pub fn settle_bounded(
             break;
         }
     }
-    let mut shares = vec![0.0; m];
-    for row in &x {
-        for (share, cell) in shares.iter_mut().zip(row) {
-            *share += cell;
-        }
-    }
-    let total: f64 = shares.iter().sum();
+    let mut shares: Vec<f64> = (0..m)
+        .map(|k| {
+            let mut acc = rgsafemath_core::ReproAcc::new();
+            for row in &x {
+                acc.add(row[k]);
+            }
+            acc.finalize()
+        })
+        .collect();
+    let total = rgsafemath_core::repro_sum(&shares);
     if total > 0.0 {
         for share in &mut shares {
             *share /= total;
@@ -460,7 +467,13 @@ fn clusters_of(agents: &[String], x: &[Vec<f64>], w: &[Vec<f64>]) -> Vec<Cluster
         members.sort_unstable();
         let size = members.len() as f64;
         let position = (0..x[first].len())
-            .map(|k| members.iter().map(|&i| x[i][k]).sum::<f64>() / size)
+            .map(|k| {
+                let mut acc = rgsafemath_core::ReproAcc::new();
+                for &i in &members {
+                    acc.add(x[i][k]);
+                }
+                acc.finalize() / size
+            })
             .collect();
         out.push(Cluster {
             agents: members.iter().map(|&i| agents[i].clone()).collect(),
@@ -523,9 +536,9 @@ pub(crate) fn class_log(accuracy: f64, matched: bool, classes: f64) -> f64 {
         UNSEEN_ACCURACY
     };
     if matched {
-        accuracy.ln()
+        rgsafemath_core::ln_certified(accuracy)
     } else {
-        ((1.0 - accuracy) / (classes - 1.0)).ln()
+        rgsafemath_core::ln_certified((1.0 - accuracy) / (classes - 1.0))
     }
 }
 
@@ -661,12 +674,13 @@ pub fn dawid_skene_with_rounds(
                     top = log;
                 }
             }
-            let mut partition = 0.0;
+            let mut part_acc = rgsafemath_core::ReproAcc::new();
             for slot in post.iter_mut() {
-                let w = (*slot - top).exp();
+                let w = rgsafemath_core::exp_certified(*slot - top);
                 *slot = w;
-                partition += w;
+                part_acc.add(w);
             }
+            let partition = part_acc.finalize();
             for slot in post.iter_mut() {
                 *slot /= partition;
             }
@@ -1740,7 +1754,7 @@ pub fn fj_rounds_to_tol(bound: f64, tol: f64) -> Option<usize> {
     if !(0.0..1.0).contains(&bound) || !(0.0..1.0).contains(&tol) || bound <= 0.0 {
         return None;
     }
-    let raw = (tol.ln() / bound.ln()).ceil();
+    let raw = (rgsafemath_core::ln_certified(tol) / rgsafemath_core::ln_certified(bound)).ceil();
     if !raw.is_finite() || raw < 0.0 {
         return None;
     }
@@ -1859,8 +1873,11 @@ pub fn settle_energy(
                     }
                     let row = &z.as_slice().unwrap()[i * self.m..(i + 1) * self.m];
                     let top = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                    let e: Vec<f64> = row.iter().map(|v| (v - top).exp()).collect();
-                    let s: f64 = e.iter().sum();
+                    let e: Vec<f64> = row
+                        .iter()
+                        .map(|v| rgsafemath_core::exp_certified(v - top))
+                        .collect();
+                    let s = rgsafemath_core::repro_sum(&e);
                     e.iter().map(|v| v / s).collect()
                 })
                 .collect()
@@ -1994,17 +2011,16 @@ pub fn settle_energy(
     // allows. `Opts::default().tol` sits just above `2^{-26}`, so the floor
     // does not move that tolerance.
     let bar = (tol * (n as f64).sqrt()).max(f64::EPSILON.sqrt());
-    let control = rgmin::Control {
-        maxiter: max_iter.max(1),
-        gtol: bar,
-        istep: 1.0,
+    let control = rgmin::Control::default()
+        .with_maxiter(max_iter.max(1))
+        .with_gtol(bar)
+        .with_istep(1.0)
         // rgmin shortens an accepted step to this Euclidean length. Four is
         // the gap the start uses, and a zero-sum row with that gap keeps
         // every logit in (-4, 4). One step can spend the gap on a single
         // logit, and it cannot carry that logit from the start onto a bound
         // at ±20, which is still more than 16 away.
-        maxmove: Some(4.0),
-    };
+        .with_maxmove(4.0);
     let report = rgmin::minimize_method(
         &energy,
         z.clone(),
@@ -2014,7 +2030,7 @@ pub fn settle_energy(
         // satisfactory. Their table 7.1 (p. 179) shows the better count
         // depends on the problem, so ten is kept as a value in the range
         // rather than one fitted to these panels.
-        rgmin::Method::Lbfgs { memory: 10 },
+        rgmin::Method::lbfgs_with_memory(10),
         // c1 = 1e-4 and c2 = 0.9 are the Wolfe constants Nocedal and Wright
         // recommend for a Newton or quasi-Newton direction (2nd ed.,
         // pp. 33-34; the BFGS notes repeat the pair on p. 142). Forty is
@@ -2022,11 +2038,7 @@ pub fn settle_energy(
         // 3.5 and 3.6 (pp. 60-61), the same cap as rgmin's default line
         // search. The expand doubles a unit trial up to its own limit of
         // 64, six doublings, and returns at the first strong Wolfe point.
-        rgmin::LineSearch::Wolfe {
-            c1: 1e-4,
-            c2: 0.9,
-            maxiter: 40,
-        },
+        rgmin::LineSearch::wolfe(1e-4, 0.9, 40),
     );
     // Settled is judged here, at the point returned: the largest component
     // of the energy's own gradient there, against the tolerance asked for,
@@ -2136,7 +2148,14 @@ pub fn log_odds(accuracy: f64, floor: f64) -> f64 {
     // `1 - floor` used to hand that voter the largest finite log odds.
     let accuracy = if accuracy.is_finite() { accuracy } else { 0.5 };
     let p = accuracy.clamp(floor, 1.0 - floor);
-    (p / (1.0 - p)).ln()
+    if p == 0.5 {
+        0.0
+    } else if p < 0.5 {
+        rgsafemath_core::ln_certified(p) - rgsafemath_core::ln1p_certified(-p)
+    } else {
+        let q = 1.0 - p;
+        -(rgsafemath_core::ln_certified(q) - rgsafemath_core::ln1p_certified(-q))
+    }
 }
 
 /// One premise in a discursive dilemma: the share that voted yes, and the

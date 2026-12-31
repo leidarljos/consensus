@@ -40,7 +40,7 @@ A row says who listens to whom, and how much. Rows are JSON, tuples or objects:
 # [[[cog cog.out(cog_samples.org_sample("howto_rows")) ]]]
 #+begin_src console
 $ ljos-consensus settle --ballots - < ballots.json --trust '[["alice","carol",0.9],{"from":"carol","to":"alice","weight":0.5}]' | jq -c '{options, shares, influence}'
-{"options":["hold","ship"],"shares":[0.6428571404603377,0.3571428595396623],"influence":[0.35714285714285715,0.0,0.6428571428571428]}
+{"options":["hold","ship"],"shares":[0.6428571404603377,0.3571428595396623],"influence":[0.35714285714285715,0.0,0.6428571428571429]}
 #+end_src
 # [[[end]]]
 

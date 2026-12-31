@@ -2,7 +2,7 @@
 name = "ljos-consensus"
 # The only hand-written copy of the version. The lines cogfiles.txt lists
 # are generated from this one. Edit it, then run `cog -r @cogfiles.txt`.
-version = "0.12.0"
+version = "0.13.0"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"
@@ -24,20 +24,24 @@ path = "src/main.rs"
 [dependencies]
 libc = "0.2"
 anyhow = "1"
-capnp = "0.27"
+capnp = "0.28"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-eindir-core = { version = "0.8.0", features = ["capi"] }
-rgmin = "0.2.0"
+eindir-core = { version = "0.6.0", features = ["capi"] }
+rgmin = "1.1.2"
 ndarray = "0.17"
+rgsafemath-core = "0.25"
 
 [build-dependencies]
 cc = "1"
 
 [dev-dependencies]
-approx = "0.5"
+approx = "0.7"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(seldon_capi)'] }
+
+[lints.clippy]
+disallowed_methods = "allow"

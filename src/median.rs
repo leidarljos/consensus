@@ -15,15 +15,10 @@ fn identical(a: &[f64], b: &[f64]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
 }
 
+#[cfg(test)]
 fn dist(a: &[f64], b: &[f64]) -> f64 {
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| {
-            let d = x - y;
-            d * d
-        })
-        .sum::<f64>()
-        .sqrt()
+    let diff: Vec<f64> = a.iter().zip(b).map(|(x, y)| x - y).collect();
+    rgsafemath_core::blue_norm2(&diff)
 }
 
 /// A point shared by more than half the rows, if there is one.
@@ -55,71 +50,20 @@ fn strict_majority(points: &[Vec<f64>]) -> Option<Vec<f64>> {
     None
 }
 
-/// `true` when `points[at]` minimises the sum of distances.
-///
-/// The subgradient test: with `m` copies of the point, the sum of the unit
-/// vectors toward the other points has norm at most `m`.
-fn is_minimizer(points: &[Vec<f64>], at: usize) -> bool {
-    let p = &points[at];
-    let m = points.iter().filter(|q| identical(q, p)).count() as f64;
-    let mut acc = vec![0.0; p.len()];
-    for q in points {
-        if identical(q, p) {
-            continue;
-        }
-        let d = dist(q, p);
-        if d == 0.0 {
-            continue;
-        }
-        for (slot, (qj, pj)) in acc.iter_mut().zip(q.iter().zip(p.iter())) {
-            *slot += (qj - pj) / d;
-        }
-    }
-    let norm = acc.iter().map(|x| x * x).sum::<f64>().sqrt();
-    norm <= m + 1e-8
-}
-
 fn mean(points: &[Vec<f64>]) -> Vec<f64> {
     let dim = points[0].len();
-    let mut acc = vec![0.0; dim];
+    let mut accs = vec![rgsafemath_core::ReproAcc::new(); dim];
     for p in points {
-        for (a, x) in acc.iter_mut().zip(p) {
-            *a += x;
+        for (a, &x) in accs.iter_mut().zip(p) {
+            a.add(x);
         }
     }
     let n = points.len() as f64;
-    for a in &mut acc {
-        *a /= n;
-    }
-    acc
+    accs.into_iter().map(|a| a.finalize() / n).collect()
 }
 
-/// Move off a data point that is not the median, toward the mean of the rest.
-fn nudge_into(points: &[Vec<f64>], at: usize, out: &mut [f64]) {
-    let p = &points[at];
-    out.fill(0.0);
-    let mut n = 0.0;
-    for (j, q) in points.iter().enumerate() {
-        if j == at || identical(q, p) {
-            continue;
-        }
-        for (a, x) in out.iter_mut().zip(q) {
-            *a += x;
-        }
-        n += 1.0;
-    }
-    if n == 0.0 {
-        for (slot, &pk) in out.iter_mut().zip(p) {
-            *slot = pk;
-        }
-        return;
-    }
-    for (slot, &pk) in out.iter_mut().zip(p) {
-        *slot = 0.5 * pk + 0.5 * *slot / n;
-    }
-}
-
-/// The geometric median of `points`, Weiszfeld's iteration from their mean.
+/// The geometric median of `points`, Vardi--Zhang Weiszfeld's iteration from
+/// their rank-invariant centroid via [`rgsafemath_core::weiszfeld_geometric_median_certified`].
 ///
 /// Returns the point, the iterations used, the last step, and whether that
 /// step fell under `tol` (a strict majority returns at once, with a zero
@@ -137,67 +81,33 @@ pub fn geometric_median(
     if let Some(p) = strict_majority(points) {
         return (p, 0, 0.0, true);
     }
+    let d = points[0].len();
+    if d == 0 {
+        return (Vec::new(), 0, 0.0, true);
+    }
     let tol = if tol.is_finite() && tol > 0.0 {
         tol
     } else {
         1e-12
     };
-    let mut y = mean(points);
-    let mut next = vec![0.0; y.len()];
-    let mut last = f64::INFINITY;
-    let mut used = 0;
-    for r in 1..=max_iter.max(1) {
-        used = r;
-        let mut nearest: Option<(usize, f64)> = None;
-        next.fill(0.0);
-        let mut den = 0.0;
-        for (i, p) in points.iter().enumerate() {
-            let d = dist(p, &y);
-            if nearest.is_none_or(|(_, best)| d.total_cmp(&best).is_lt()) {
-                nearest = Some((i, d));
-            }
-            // A distance smaller than a reciprocal can represent used to
-            // push `den` to infinity and abort the whole step.
-            let weight = if d.is_finite() && d > tol {
-                1.0 / d
-            } else {
-                0.0
-            };
-            if weight.is_finite() && weight > 0.0 {
-                den += weight;
-                for (slot, x) in next.iter_mut().zip(p) {
-                    *slot += weight * x;
-                }
-            }
+    let n = points.len();
+    if points.iter().all(|p| p.len() == d) {
+        let mut flat = Vec::with_capacity(n * d);
+        for p in points {
+            flat.extend_from_slice(p);
         }
-        if let Some((i, d)) = nearest {
-            let too_close = d <= tol || (d.is_finite() && d > 0.0 && !(1.0 / d).is_finite());
-            if too_close {
-                if is_minimizer(points, i) {
-                    return (points[i].clone(), r, 0.0, true);
-                }
-                nudge_into(points, i, &mut next);
-                last = dist(&next, &y);
-                if !last.is_finite() {
-                    break;
-                }
-                std::mem::swap(&mut y, &mut next);
-                continue;
-            }
-        }
-        if den == 0.0 || !den.is_finite() {
-            break;
-        }
-        for slot in &mut next {
-            *slot /= den;
-        }
-        last = dist(&next, &y);
-        std::mem::swap(&mut y, &mut next);
-        if last <= tol {
-            return (y, r, last, true);
+        if let Some(res) = rgsafemath_core::weiszfeld_geometric_median_certified(
+            &flat,
+            &[],
+            n,
+            d,
+            max_iter.max(1),
+            tol,
+        ) {
+            return (res.median, res.iters, res.step_norm, res.converged);
         }
     }
-    (y, used, last, false)
+    (mean(points), 0, f64::INFINITY, false)
 }
 
 fn one_hots(agents: &[String], options: &[String], ballots: &[Ballot]) -> Vec<Vec<f64>> {
@@ -253,7 +163,7 @@ pub fn settle_geometric_median(ballots: &[Ballot], max_iter: usize, tol: f64) ->
     }
     let points = one_hots(&agents, &options, ballots);
     let (mut median, rounds, residual, converged) = geometric_median(&points, tol, max_iter);
-    let sum: f64 = median.iter().sum();
+    let sum = rgsafemath_core::repro_sum(&median);
     if sum > 0.0 {
         for x in &mut median {
             *x /= sum;

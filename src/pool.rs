@@ -110,32 +110,33 @@ pub fn extremized_log_odds_pool(
     }
 
     let norm_w: Vec<f64> = {
-        let w_sum: f64 = kept.iter().map(|(_, w)| *w).sum();
+        let raw_w: Vec<f64> = kept.iter().map(|(_, w)| *w).collect();
+        let w_sum = rgsafemath_core::repro_sum(&raw_w);
         if w_sum.is_finite() {
-            kept.iter().map(|(_, w)| *w / w_sum).collect()
+            raw_w.iter().map(|&w| w / w_sum).collect()
         } else {
-            let max_w = kept.iter().map(|(_, w)| *w).fold(0.0_f64, f64::max);
-            let scaled_sum: f64 = kept.iter().map(|(_, w)| *w / max_w).sum();
-            kept.iter()
-                .map(|(_, w)| (*w / max_w) / scaled_sum)
-                .collect()
+            let max_w = raw_w.iter().copied().fold(0.0_f64, f64::max);
+            let scaled: Vec<f64> = raw_w.iter().map(|&w| w / max_w).collect();
+            let scaled_sum = rgsafemath_core::repro_sum(&scaled);
+            scaled.iter().map(|&sw| sw / scaled_sum).collect()
         }
     };
     let mut norm_weights = BTreeMap::new();
-    let mut linear_vec = vec![0.0_f64; options.len()];
-    let mut log_vec = vec![0.0_f64; options.len()];
+    let mut linear_accs = vec![rgsafemath_core::ReproAcc::new(); options.len()];
+    let mut log_accs = vec![rgsafemath_core::ReproAcc::new(); options.len()];
 
     for ((f, _), w) in kept.iter().zip(norm_w) {
-        let row_sum: f64 = options
-            .iter()
-            .map(|o| {
-                f.probs
-                    .get(o)
-                    .copied()
-                    .filter(|v| v.is_finite() && *v >= 0.0)
-                    .unwrap_or(0.0)
-            })
-            .sum();
+        let mut row_acc = rgsafemath_core::ReproAcc::new();
+        for o in &options {
+            let v = f
+                .probs
+                .get(o)
+                .copied()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(0.0);
+            row_acc.add(v);
+        }
+        let row_sum = row_acc.finalize();
         if !(row_sum.is_finite() && row_sum > 0.0) {
             continue;
         }
@@ -148,17 +149,22 @@ pub fn extremized_log_odds_pool(
                 .filter(|v| v.is_finite() && *v >= 0.0)
                 .unwrap_or(0.0)
                 / row_sum;
-            linear_vec[idx] += w * p;
+            linear_accs[idx].add_prod(w, p);
             let clamped = p.clamp(PROB_EPS, 1.0 - PROB_EPS);
-            log_vec[idx] += w * clamped.ln();
+            log_accs[idx].add_prod(w, rgsafemath_core::ln_certified(clamped));
         }
     }
+    let linear_vec: Vec<f64> = linear_accs.into_iter().map(|a| a.finalize()).collect();
+    let log_vec: Vec<f64> = log_accs.into_iter().map(|a| a.finalize()).collect();
 
-    // Softmax over `alpha * log_vec` (subtract max for numerical stability).
+    // Certified softmax over `alpha * log_vec` via `log_sum_exp_certified`.
     let scaled: Vec<f64> = log_vec.iter().map(|&l| alpha * l).collect();
-    let max_s = scaled.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let mut exp_vec: Vec<f64> = scaled.iter().map(|&s| (s - max_s).exp()).collect();
-    let z: f64 = exp_vec.iter().sum();
+    let lse = rgsafemath_core::log_sum_exp_certified(&scaled);
+    let mut exp_vec: Vec<f64> = scaled
+        .iter()
+        .map(|&s| rgsafemath_core::exp_certified(s - lse))
+        .collect();
+    let z = rgsafemath_core::repro_sum(&exp_vec);
     for v in &mut exp_vec {
         *v /= z;
     }
@@ -199,11 +205,7 @@ pub fn extremized_log_odds_pool(
 }
 
 fn shannon_bits(probs: &[f64]) -> f64 {
-    probs
-        .iter()
-        .filter(|&&p| p > 0.0)
-        .map(|&p| -p * p.log2())
-        .sum()
+    rgsafemath_core::entropy_bits_certified(probs, false)
 }
 
 /// Parse forecasts from JSON: `[{"agent": "a", "probs": {"yes": 0.7, "no": 0.3}}]`
