@@ -4,6 +4,21 @@ Versions follow semver at 0.x: a minor bump is a feature, a patch is a fix.
 
 <!-- towncrier release notes start -->
 
+## 0.13.0 (2026-12-30)
+
+### Features
+
+- Route Grassmann-Taksar-Heyman stationary solves and Weiszfeld aggregation through `rgsafemath-core` 0.25, and route calibration and pooling through its certified kernels.
+
+### Documentation
+
+- The how-to shows what each command prints, from the binary, and has a task for the surprisingly popular answer.
+- The manual links to its public dashboard, usage figures and citations and lets readers display one sentence per line.
+- The edit link on each manual page opens its Org source. Generated reference pages without an Org chapter omit the link.
+- `llms-full.txt` is built from the published pages, so it holds what they say.
+- The README fits one screen: what the crate answers, how to install it, and what the first command prints. The reference has the inputs that a settle refuses, with their lines.
+
+
 ## 0.12.0 (2026-12-18)
 
 ### Features
