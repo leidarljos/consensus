@@ -203,7 +203,17 @@ version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3cebd0cf4daf054b82db0150be17f8147c5d35a772da82bab380b0dab7ca08d4"
 dependencies = [
- "half",
+ "half 1.8.3",
+ "ndarray",
+]
+
+[[package]]
+name = "dlpk"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "503a32bf50768101d25609707da323aa3a1c78328adf500989bb7d75a4f6acb0"
+dependencies = [
+ "half 2.7.1",
  "ndarray",
 ]
 
@@ -214,12 +224,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e330e3abad9c1a597b144d40eb4b07ab3511d79f7d2cdbbcb37a44662f974db0"
 dependencies = [
  "cbindgen",
- "dlpk",
+ "dlpk 0.1.5",
  "ndarray",
  "num-traits",
  "rand",
  "rand_distr",
  "rayon",
+ "thiserror",
+]
+
+[[package]]
+name = "eindir-core"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb8047cc44c640e255a0ddaf11f3caa0c7afbad4833fd656db341eb95a00c062"
+dependencies = [
+ "dlpk 0.4.1",
+ "ndarray",
+ "num-traits",
+ "rand",
+ "rand_distr",
+ "rayon",
+ "rgsafemath-core 0.11.0",
  "thiserror",
 ]
 
@@ -288,12 +314,19 @@ dependencies = [
 
 [[package]]
 name = "half"
-version = "2.4.1"
+version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6dd08c532ae367adf81c312a4580bc67f1d0fe8bc9c460520283f4c0ff277888"
+checksum = "1b43ede17f21864e81be2fa654110bf1e793774238d86ef8555c37e6519c0403"
+
+[[package]]
+name = "half"
+version = "2.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
 dependencies = [
  "cfg-if",
  "crunchy",
+ "zerocopy",
 ]
 
 [[package]]
@@ -357,11 +390,11 @@ dependencies = [
  "capnp",
  "cc",
  "clap",
- "eindir-core",
+ "eindir-core 0.11.0",
  "libc",
  "ndarray",
  "rgmin",
- "rgsafemath-core",
+ "rgsafemath-core 0.25.0",
  "serde",
  "serde_json",
  "thiserror",
@@ -590,14 +623,20 @@ version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04f5d1c132818c736d1e606b7796311e0049242074b9cf2bec759e7ef7983f61"
 dependencies = [
- "dlpk",
- "eindir-core",
+ "dlpk 0.1.5",
+ "eindir-core 0.6.0",
  "libm",
  "multiversion",
  "ndarray",
  "rand",
  "thiserror",
 ]
+
+[[package]]
+name = "rgsafemath-core"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "383f0e8e6700afd28e14858de57c75d8baad032df6379e163468e8bb26e898ba"
 
 [[package]]
 name = "rgsafemath-core"
