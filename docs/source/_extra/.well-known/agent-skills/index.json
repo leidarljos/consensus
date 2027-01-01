@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+  "skills": [
+    {
+      "name": "consensus-docs",
+      "type": "skill-md",
+      "description": "Look up ljos-consensus opinion dynamics, trust calibration, and ballot settlement documentation.",
+      "url": "https://leidarljos.github.io/consensus/.well-known/agent-skills/consensus-docs/SKILL.md",
+      "digest": "sha256:aa19d6b91dc4ee1877ab0dcf85d6d1eaf4dae4e779c504aada567bba6f0269df"
+    }
+  ]
+}
